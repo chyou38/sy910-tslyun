@@ -16,5 +16,5 @@ jobs:
         run: |
           git remote add old https://github.com/chyou38/rock3a-tslyun.git
           git fetch old sy910 --depth=1
-          git checkout -B main FETCH_HEAD
-          git push origin main --force
+          git checkout -B sy910 FETCH_HEAD
+          git push origin sy910
