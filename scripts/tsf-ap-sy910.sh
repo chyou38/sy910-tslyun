@@ -160,6 +160,11 @@ ap_up() {
     ap_led_on
     return 0
   fi
+  # WiFi 已连接时不启动热点：用户要求有 WiFi 就优先用 WiFi
+  if _wifi_associated; then
+    log "已有 WiFi 连接 ($(_cur_ssid)), 不启动热点"
+    return 1
+  fi
   log "切换板载 $IFACE 到 AP 模式 ssid=$SSID ch=$CH ip=$IP"
   # 先立 PENDING 标记: 网络引导进程任何网络操作前都会看它, 不会再来抢接口
   touch "$PENDING"
@@ -230,6 +235,16 @@ EOF
 }
 
 ap_down() {
+  # 没有真正在跑 AP 时绝不能碰 wlan0：以前这里无条件重载 sprdwl_ng，
+  # 网页把热点切到“自动/关闭”时即使 AP 没起来也会把正常 WiFi 打断。
+  if [ ! -f "$STATE" ] && ! pgrep -x hostapd >/dev/null 2>&1; then
+    _itype=$(iw dev "$IFACE" info 2>/dev/null | sed -n 's/^[[:space:]]*type //p' | head -1)
+    if [ "$_itype" != "AP" ] && [ "$_itype" != "__ap" ]; then
+      rm -f "$PENDING"
+      log "AP 未运行, 跳过拆 AP (保护当前 WiFi: type=${_itype:-unknown})"
+      return 0
+    fi
+  fi
   log "拆 AP, 重载 sprdwl_ng 交回 NetworkManager"
   ap_stop_soft
   ip addr flush dev "$IFACE" >/dev/null 2>&1
@@ -271,6 +286,16 @@ _route_ok() { ip -4 route show default dev "$IFACE" 2>/dev/null | grep -q .; }
 # 任意默认路由都算有网络：WiFi、USB 有线网卡、甚至车机 USB 网卡。
 # 只看 wlan0 会把"USB 网卡已经上网"误判成没网，从而错误地起 AP。
 _any_uplink() { ip -4 route show default 2>/dev/null | grep -q .; }
+
+# wlan0 已经关联某个 WiFi（即使还没拿到 DHCP/默认路由）也算“有 WiFi”。
+# 自动热点必须让位于 STA，绝不能为了起 AP 把正在连接/已连上的 WiFi 打断。
+_wifi_associated() {
+  # NetworkManager 认为 connected/connecting 时也算有 WiFi：
+  # 尤其是刚连上还没拿到 DHCP 的窗口，绝不能切 __ap。
+  nmcli -t -f DEVICE,TYPE,STATE dev status 2>/dev/null \
+    | grep -qE "^$IFACE:.*:(connected|connecting)$" && return 0
+  iw dev "$IFACE" info 2>/dev/null | grep -qE '^[[:space:]]*ssid[[:space:]]+[^[:space:]]'
+}
 
 # 有线网卡（含 USB enx00e04c...）是否已经拿到 IPv4。
 # 有 IP 但没有默认路由时仍算"本地有网"，不要抢 wlan0 去起 AP。
@@ -420,9 +445,9 @@ _ap_when_no_saved() {
     log "预热扫描未扫到任何 AP -> 继续等待固件就绪后切 AP"
   fi
   _wait_radio_ready 110
-  # 预热/等待期间网络可能已经恢复（WiFi 连上或 USB 网卡拿到 DHCP），不能抢接口
-  if _any_uplink || _wired_has_ipv4; then
-    log "等待期间网络已恢复, 取消自动 AP"
+  # 预热/等待期间 WiFi 可能已经关联上（哪怕 DHCP 还没回来），不能抢接口
+  if _wifi_associated || _any_uplink || _wired_has_ipv4; then
+    log "等待期间已发现 WiFi 或有线网络, 取消自动 AP"
     return 0
   fi
   ap_up
@@ -433,7 +458,8 @@ _ap_when_no_saved() {
 # AP 只由引导进程触发一次；失败不反复重试，避免把 sprdwl 接口反复切坏。
 _maybe_auto_ap() {
   [ -f "$STATE" ] || [ -f "$PENDING" ] && return 0
-  if _any_uplink || _wired_has_ipv4; then
+  # 有 WiFi 就优先用 WiFi：自动热点只在“没有任何 WiFi 关联/有线网络”时才计时
+  if _wifi_associated || _any_uplink || _wired_has_ipv4; then
     _auto_ap_since=0
     _auto_ap_tried=0
     return 0

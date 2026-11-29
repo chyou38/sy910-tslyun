@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.71"
+APP_VERSION = "3.2.72"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -624,6 +624,7 @@ OTA_SIDECARS = (
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-ap-sy910.sh", "tsf-ap.sh", b"#!/bin/sh", 1000),
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
 )
 
@@ -712,6 +713,12 @@ def _ota_sidecars(base, manifest, latest):
             print("ota sidecar state write failed: %s" % ex)
     if "tesla-live-sync.py" in updated:
         _ota_restart_live()
+    if "tsf-ap.sh" in updated:
+        try:
+            subprocess.Popen(["systemctl", "restart", "tsf-net-fallback"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
     return updated, failed
 
 
@@ -2733,7 +2740,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
   <div id="tab-net" style="display:none">
     <div class="hint" id="net-roll" style="display:none;color:#e8443f"></div>
     <div class="brandrow" id="net-roll-row" style="display:none"><button class="primary" onclick="netConfirm()">确认连接</button></div>
-    <b style="font-size:13px">有线网络</b>
+    <b style="font-size:13px">有线网络 / USB 网卡</b>
     <div class="hint" id="net-wired-live">--</div>
     <div class="brandrow">
       <select id="net-wmode" class="storage-select" onchange="netWMode()">
@@ -2784,7 +2791,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <input class="ninput" id="net-ap-ch" type="number" min="1" max="165" style="width:90px;display:none" placeholder="信道">
     </div>
     <div class="hint">频段/信道可自动跟随 WiFi；本机热点仅支持 2.4G。</div>
-    <div class="hint">未连 WiFi 时默认 2.4G ch6；客户端分配 192.168.50.x，共享有线上网。</div>
+    <div class="hint">有 WiFi 或 USB 有线网络时不会启动热点；两者都没有时才自动开启。客户端分配 192.168.4.x。</div>
     <div class="brandrow"><button class="primary" onclick="netApplyAp()">应用热点设置</button></div>
     <b style="font-size:13px;margin-top:10px;display:block">蓝牙</b>
     <div class="hint" id="net-bt-live">--</div>
@@ -8538,9 +8545,10 @@ function netErr(msg) {
 }
 function netLive(j) {
   const w = j.wired || {}, wi = j.wifi || {};
+  const wtag = w.present ? ((w.bus === 'usb' ? 'USB 网卡 ' : '有线网卡 ') + (w.iface || '')) : '未检测到 USB 网卡';
   document.getElementById('net-wired-live').textContent =
-    (w.iface || 'end0') + ' · ' + (w.link || '--') + ' · IP ' + ((w.ipv4 || []).join(', ') || '--') +
-    ' · GW ' + (w.gw || '--') + ' · DNS ' + ((w.dns || []).join(', ') || '--');
+    wtag + ' · ' + (w.present ? (w.link || '--') : '--') + ' · IP ' + ((w.ipv4 || []).join(', ') || '未获取') +
+    (w.present ? ' · GW ' + (w.gw || '--') + ' · DNS ' + ((w.dns || []).join(', ') || '--') : '');
   document.getElementById('net-wifi-live').textContent = wi.present
     ? ((wi.ssid || '--') + ' · ' + (wi.link || '--') + ' · IP ' + ((wi.ipv4 || []).join(', ') || '--'))
     : t('未检测到无线网卡');
@@ -11247,6 +11255,19 @@ def _ipv4_of(iface):
         return []
 
 
+def _iface_bus(iface):
+    """返回网卡总线: usb / pci / 空。SY910 没有板载 RJ45，只有 USB 网卡。"""
+    try:
+        p = os.path.realpath("/sys/class/net/%s/device" % iface)
+        if "/usb" in p:
+            return "usb"
+        if p and p != "/":
+            return "pci"
+    except Exception:
+        pass
+    return ""
+
+
 def _wired_iface():
     """识别板载/外置 USB 有线网卡。
 
@@ -11291,6 +11312,8 @@ def net_state():
     n = _wired_iface()
     w = st["wired"]
     w["iface"] = n
+    w["present"] = os.path.isdir("/sys/class/net/%s" % n)
+    w["bus"] = _iface_bus(n) if w["present"] else ""
     w["link"], w["mac"] = "absent", ""
     try:
         with open("/sys/class/net/%s/operstate" % n) as f:
@@ -11765,6 +11788,8 @@ def _ap_legacy_apply(enable, ssid, psk, band="auto", ch_mode="auto", ch_manual=0
     run = mode == "1"
     if mode == "auto":
         run = not (_ap_legacy_sta() or _ap_legacy_uplink())
+    if run and _ap_legacy_sta():
+        return True, "WiFi 已连接，不启动热点"
     cmd = "up" if run else "down"
     try:
         r = subprocess.run(["sh", AP_SCRIPT, cmd], capture_output=True,

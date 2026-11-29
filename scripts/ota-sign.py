@@ -23,6 +23,7 @@ SIDECARS = [
     "scripts/usb-selfheal.sh",
     "scripts/tesla-img.sh",
     "scripts/tsf-check.sh",
+    "scripts/tsf-ap-sy910.sh",
     "tesla-live-sync.py",
 ]
 
