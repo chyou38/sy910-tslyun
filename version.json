@@ -1,13 +1,13 @@
 {
-  "version": "3.2.67",
+  "version": "3.2.68",
   "date": "2026-11-30",
   "notes": [
-    "SY910 适配：AP 页改走板载 wlan0 + tsf-ap.sh + ap.json，不再使用 ROCK 3A 的 tsf-hotspot/ap0",
-    "SY910 适配：存储页按 ROCK 3A 的虚拟盘/归档模型走，支持整盘格式化为 ext4 分区",
-    "新增 SY910 实时同步启动器：镜像未创建时等待，避免服务反复重启"
+    "修复 SY910 存储初始化在未挂载分区上调用 umount 导致中止的问题",
+    "SY910 适配：AP 页走板载 wlan0 + tsf-ap.sh + ap.json",
+    "SY910 适配：存储页按 ROCK 3A 的虚拟盘/归档模型走"
   ],
   "sha256": {
-    "sentry-viewer.py": "912b9deb8e79c978cd1c732eede18009aef877cec6dc134f39f72139476968f4",
+    "sentry-viewer.py": "e70242e9ec2d8ecba44ddfb3aa4e9441e4727c3507a965ec88ec2ff000a6bcd3",
     "scripts/tesla-gadget.sh": "e297115b1fb2aa266e3d7b4c2441bc8ae3c3728ae27870eb8f9170312032cb56",
     "scripts/tesla-sync.sh": "5eb6149021828b611da2fbc5ca845910e644b117c6217a66b9f1bd56ada7a4ce",
     "scripts/usb-selfheal.sh": "8d7e643f01256bffa72fb5da429eb56d2923879302893c66c303ffa5d6fe7942",
@@ -15,5 +15,5 @@
     "scripts/tsf-check.sh": "9068ca9ab74103a7f5f5e3f0dae9945243911cef7bb4200da9d3d744372f87c4",
     "tesla-live-sync.py": "d75f72c3315368099953715dcddcc4b371719a735bd11d7cd1e80ecf322b8c91"
   },
-  "sig": "V0eJfH8ZaIP+CsIMQILk3wZtb9JUnlamrXP67+QyS91t+LqW6I5DmxOV0orzOB2uO4Rxz62POv+Qr5+K1TeGDg=="
+  "sig": "15vafCHpEVCLJnQUiKEGDuhiNdNbXWhm93jjPtursTBo40kHXOBZ4/XRnBsAwJCKo5tIkogU1caJCx8KeefXDg=="
 }

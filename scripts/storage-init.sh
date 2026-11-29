@@ -73,10 +73,14 @@ if mountpoint -q "$MNT" 2>/dev/null; then
 fi
 for OLD_PART in $(lsblk -lnpo NAME "$DEV"); do
     [ "$OLD_PART" = "$DEV" ] && continue
-    umount "$OLD_PART" 2>/dev/null || {
-        echo "无法卸载分区 $OLD_PART, 已中止初始化" >&2
-        exit 1
-    }
+    # 分区没挂载时不要调用 umount：umount 会返回 "not mounted"，
+    # 在 set -e 下会被误判成卸载失败，导致初始化直接中止。
+    if findmnt -n -S "$OLD_PART" >/dev/null 2>&1; then
+        umount "$OLD_PART" 2>/dev/null || {
+            echo "无法卸载分区 $OLD_PART, 已中止初始化" >&2
+            exit 1
+        }
+    fi
 done
 
 # 整盘只建一个 ext4 分区; 虚拟U盘镜像与归档目录都在该分区内
