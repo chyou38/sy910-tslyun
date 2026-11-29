@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.70"
+APP_VERSION = "3.2.71"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -11248,11 +11248,26 @@ def _ipv4_of(iface):
 
 
 def _wired_iface():
-    """BSP 上有线叫 end1(Armbian 叫 end0), 自动识别。"""
+    """识别板载/外置 USB 有线网卡。
+
+    Armbian 常见 end0/end1，BSP 可能是 eth0；SY910 用的是 USB RTL8153，
+    内核命名为 enx00e04c680a32。只认 end/eth 会漏掉 USB 网卡。
+    优先返回已 UP 且已拿到 IPv4 的接口，其次返回已 UP 的接口。
+    """
     try:
-        names = [n for n in os.listdir("/sys/class/net") if n.startswith("end") or n.startswith("eth")]
+        names = [n for n in os.listdir("/sys/class/net")
+                 if n.startswith(("end", "eth", "enx", "enp", "eno", "ens"))]
     except OSError:
         names = []
+    names.sort()
+    for n in names:
+        try:
+            if open("/sys/class/net/%s/operstate" % n).read().strip() != "up":
+                continue
+        except OSError:
+            continue
+        if _ipv4_of(n):
+            return n
     for n in names:
         try:
             if open("/sys/class/net/%s/operstate" % n).read().strip() == "up":
@@ -11387,8 +11402,9 @@ def net_wired_apply(mode, ip, prefix, gw, dns):
     cfg = _netplan_cfg()
     eth = cfg["network"].setdefault("ethernets", {})
     eth.pop("all-eth-interfaces", None)
+    wan = _wired_iface()
     if mode == "dhcp":
-        eth["end0"] = {"dhcp4": True, "dhcp6": True, "ipv6-privacy": True}
+        eth[wan] = {"dhcp4": True, "dhcp6": True, "ipv6-privacy": True}
     elif mode == "static":
         try:
             _ipa.ip_address(ip)
@@ -11404,7 +11420,7 @@ def net_wired_apply(mode, ip, prefix, gw, dns):
             e["routes"] = [{"to": "default", "via": str(g)}]
         if ds:
             e["nameservers"] = {"addresses": ds}
-        eth["end0"] = e
+        eth[wan] = e
     else:
         return False, "参数无效"
     return _netplan_apply(cfg)
@@ -11611,7 +11627,10 @@ def _ap_operstate():
 
 def _wired_has_ip():
     try:
-        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "end0"],
+        n = _wired_iface()
+        if not n:
+            return False
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", n],
                              capture_output=True, text=True, timeout=10).stdout
         return "inet " in out
     except Exception:

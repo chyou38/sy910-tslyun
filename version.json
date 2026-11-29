@@ -1,13 +1,13 @@
 {
-  "version": "3.2.70",
+  "version": "3.2.71",
   "date": "2026-11-30",
   "notes": [
-    "SY910 按 RK3528 原生 MPP/RGA 启用硬件解码",
-    "新增独立 ffmpeg-rockchip，硬解/硬编/RGA 只走硬件路径，软件回退保持静态 ffmpeg",
-    "缩略图、预缓冲、下载转码、六路合成都切到 RK3528 硬件解码"
+    "USB 有线网卡识别覆盖 enx00e04c.../enp/eno/ens，页面有线状态和有线设置不再固定 end0",
+    "无默认路由持续 120 秒且无可用有线网络时，自动启动 SY910-Setup 配网热点",
+    "自动热点延迟到无线固件安全窗口后触发，失败不反复切接口，避免 sprdwl 卡死"
   ],
   "sha256": {
-    "sentry-viewer.py": "8ab1ab483222587856781f947aa9f57110ae94a7042577e4467ba6761a2e1d1b",
+    "sentry-viewer.py": "0ea55f0b23b5f44c0a36ad96377dea1194a2b1d268bb9ebcad808cc3a8d07cee",
     "scripts/tesla-gadget.sh": "e297115b1fb2aa266e3d7b4c2441bc8ae3c3728ae27870eb8f9170312032cb56",
     "scripts/tesla-sync.sh": "5eb6149021828b611da2fbc5ca845910e644b117c6217a66b9f1bd56ada7a4ce",
     "scripts/usb-selfheal.sh": "8d7e643f01256bffa72fb5da429eb56d2923879302893c66c303ffa5d6fe7942",
@@ -15,5 +15,5 @@
     "scripts/tsf-check.sh": "9068ca9ab74103a7f5f5e3f0dae9945243911cef7bb4200da9d3d744372f87c4",
     "tesla-live-sync.py": "d75f72c3315368099953715dcddcc4b371719a735bd11d7cd1e80ecf322b8c91"
   },
-  "sig": "9Sj97tYD1LwCH/bQGFINH1H7bIK68YuKbHttJqkWq/FdeUNH3M8Lz3JWHZ8f9NXwZsSMjG7QywoCxRnIPlpoBQ=="
+  "sig": "PcUvcl5IMI/BP0/TBvcIzyVtVCu2A5YbgfsADCeXq6YxP/C6dbEdNRm4YnLKrbQfbD61ayWtUrqcIn/ZTDY9AA=="
 }

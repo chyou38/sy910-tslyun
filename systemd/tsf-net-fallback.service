@@ -1,0 +1,16 @@
+[Unit]
+Description=SY910 板载 WiFi 网络引导（无默认网络时自动起配网热点）
+After=NetworkManager.service
+Wants=NetworkManager.service
+ConditionPathExists=/opt/tesla-sentry/tsf-ap.sh
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/sbin/iw reg set CN
+ExecStart=/bin/sh /opt/tesla-sentry/tsf-ap.sh boot
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
