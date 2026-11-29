@@ -5,7 +5,7 @@
 #   down    : 拆 AP，重载驱动，把 wlan0 交回 NetworkManager（之后由调用方 nmcli con up）
 #   boot    : 常驻网络引导（systemd 里跑，一直不退出）
 #             · 有已保存 WiFi: 一直搜索/重连，能连上就连
-#             · 无默认路由持续 120 秒: 自动起配网 AP（没有 WiFi、没有 USB 有线网卡时兜底）
+#             · 无默认路由且无有线 IPv4 持续 120 秒: 自动起配网 AP（没有 WiFi、没有 USB 有线网卡时兜底）
 #             · AP 模式下（/run/tsf-ap.on 存在）只待机，不碰接口
 #   status  : 输出 ap / sta
 #   led-on  : 只开 AP 模式指示灯（调试用，不动网络）
@@ -272,6 +272,17 @@ _route_ok() { ip -4 route show default dev "$IFACE" 2>/dev/null | grep -q .; }
 # 只看 wlan0 会把"USB 网卡已经上网"误判成没网，从而错误地起 AP。
 _any_uplink() { ip -4 route show default 2>/dev/null | grep -q .; }
 
+# 有线网卡（含 USB enx00e04c...）是否已经拿到 IPv4。
+# 有 IP 但没有默认路由时仍算"本地有网"，不要抢 wlan0 去起 AP。
+_wired_has_ipv4() {
+  for _d in /sys/class/net/en* /sys/class/net/eth*; do
+    [ -e "$_d" ] || continue
+    _n=${_d##*/}
+    ip -4 -o addr show dev "$_n" 2>/dev/null | grep -q "inet " && return 0
+  done
+  return 1
+}
+
 _saved_count() {
   nmcli -t -f NAME,TYPE con show 2>/dev/null | grep -c ":802-11-wireless$"
 }
@@ -410,7 +421,10 @@ _ap_when_no_saved() {
   fi
   _wait_radio_ready 110
   # 预热/等待期间网络可能已经恢复（WiFi 连上或 USB 网卡拿到 DHCP），不能抢接口
-  _any_uplink && { log "等待期间网络已恢复, 取消自动 AP"; return 0; }
+  if _any_uplink || _wired_has_ipv4; then
+    log "等待期间网络已恢复, 取消自动 AP"
+    return 0
+  fi
   ap_up
   return 0
 }
@@ -419,7 +433,7 @@ _ap_when_no_saved() {
 # AP 只由引导进程触发一次；失败不反复重试，避免把 sprdwl 接口反复切坏。
 _maybe_auto_ap() {
   [ -f "$STATE" ] || [ -f "$PENDING" ] && return 0
-  if _any_uplink; then
+  if _any_uplink || _wired_has_ipv4; then
     _auto_ap_since=0
     _auto_ap_tried=0
     return 0
@@ -428,14 +442,14 @@ _maybe_auto_ap() {
   [ -z "$_up" ] && return 0
   if [ "${_auto_ap_since:-0}" -eq 0 ]; then
     _auto_ap_since=$_up
-    log "无默认路由: 开始计时 ${AUTO_AP_AFTER}s 后自动起配网 AP (uptime ${_up}s)"
+    log "无默认路由且无有线 IPv4: 开始计时 ${AUTO_AP_AFTER}s 后自动起配网 AP (uptime ${_up}s)"
     return 0
   fi
   _elapsed=$((_up - _auto_ap_since))
   [ "$_elapsed" -lt "$AUTO_AP_AFTER" ] && return 0
   [ "${_auto_ap_tried:-0}" -eq 1 ] && return 0
   _auto_ap_tried=1
-  log "连续 ${_elapsed}s 无网络(无默认路由)，自动开启配网热点"
+  log "连续 ${_elapsed}s 无网络(无默认路由且无有线 IP)，自动开启配网热点"
   _ap_when_no_saved || log "自动热点启动失败，等待手动启用"
   return 0
 }
