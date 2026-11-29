@@ -47,7 +47,8 @@ PY
   "psk": "244466666",
   "channel": 6,
   "ip": "192.168.4.1",
-  "prefix": 24
+  "prefix": 24,
+  "mode": "auto"
 }
 EOF
 
@@ -458,6 +459,10 @@ _ap_when_no_saved() {
 # AP 只由引导进程触发一次；失败不反复重试，避免把 sprdwl 接口反复切坏。
 _maybe_auto_ap() {
   [ -f "$STATE" ] || [ -f "$PENDING" ] && return 0
+  # 网页把热点设为“关闭”时不自动起；只有 auto（默认）才允许无网兜底。
+  # 每次循环重新读，网页改完不用重启守护进程。
+  _mode=$(get mode auto)
+  [ "$_mode" = "auto" ] || { _auto_ap_since=0; _auto_ap_tried=0; return 0; }
   # 有 WiFi 就优先用 WiFi：自动热点只在“没有任何 WiFi 关联/有线网络”时才计时
   if _wifi_associated || _any_uplink || _wired_has_ipv4; then
     _auto_ap_since=0

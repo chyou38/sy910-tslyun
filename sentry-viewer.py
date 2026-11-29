@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.72"
+APP_VERSION = "3.2.73"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -11685,7 +11685,7 @@ AP_LEGACY_STATE = "/run/tsf-ap.on"
 
 def _ap_legacy_conf():
     c = {"ssid": "SY910-Setup", "psk": "244466666", "channel": 6,
-         "ip": "192.168.4.1", "prefix": 24}
+         "ip": "192.168.4.1", "prefix": 24, "mode": "auto"}
     try:
         with open(AP_JSON, encoding="utf-8") as f:
             j = json.load(f)
@@ -11727,9 +11727,12 @@ def _ap_legacy_uplink():
 def _ap_legacy_state():
     c = _ap_legacy_conf()
     up = _ap_legacy_up()
+    mode = str(c.get("mode") or "auto").strip().lower()
+    if mode not in ("0", "1", "auto"):
+        mode = "auto"
     st = {
         "enable": up,
-        "mode": "1" if up else "0",
+        "mode": mode,
         "ssid": str(c.get("ssid") or "SY910-Setup"),
         "psk": str(c.get("psk") or ""),
         "hw_mode": "g",
@@ -11778,6 +11781,7 @@ def _ap_legacy_apply(enable, ssid, psk, band="auto", ch_mode="auto", ch_manual=0
         c["channel"] = ch
     c["ip"] = c.get("ip") or "192.168.4.1"
     c["prefix"] = c.get("prefix") or 24
+    c["mode"] = mode
     try:
         with open(AP_JSON, "w", encoding="utf-8") as f:
             json.dump(c, f, ensure_ascii=False, indent=1)
