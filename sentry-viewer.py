@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.74"
+APP_VERSION = "3.2.75"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2811,6 +2811,8 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <button class="storage-btn" onclick="netBtScan()">扫描蓝牙</button>
     </div>
     <div id="net-bt-devs" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>
+    <div class="hint" id="net-bt-pan">--</div>
+    <div class="hint">手机先开启“个人热点 / 蓝牙共享”，配对后点设备上的“连接网络”。Android 与 iPhone 均通过手机自身的蓝牙共享上网。</div>
     <div class="hint" id="net-err" style="display:none;color:#e8443f"></div>
   </div>
   <div id="tab-audio" style="display:none">
@@ -8514,6 +8516,10 @@ function netLive(j) {
     ? (t('蓝牙') + ' ' + (bt.powered ? t('开启') : t('关闭')) + ' · ' +
        (bt.discoverable ? t('可被发现') : t('不可被发现')) + ' · ' + (bt.name || '--'))
     : t('未检测到蓝牙');
+  const pan = bt.pan || {};
+  document.getElementById('net-bt-pan').textContent = pan.active
+    ? (t('蓝牙网络已连接') + ' · ' + (pan.iface || 'bnep') + ' · ' + (pan.ipv4 || '--'))
+    : t('蓝牙网络未连接');
   const roll = document.getElementById('net-roll'), row = document.getElementById('net-roll-row');
   if (j.roll_pending) {
     roll.textContent = t('网络已应用: 90 秒内确认连接, 否则自动回滚');
@@ -8540,7 +8546,7 @@ async function netLoad() {
     document.getElementById('net-bt-power').value = bt.powered ? '1' : '0';
     document.getElementById('net-bt-disc').value = bt.discoverable ? '1' : '0';
     document.getElementById('net-bt-name').value = bt.name || '';
-    netBtRender(bt.devices || []);
+    netBtRender(bt.devices || [], bt.pan || {});
     netWMode();
     netLive(j);
     netErr('');
@@ -8697,7 +8703,7 @@ async function netApplyBt() {
     if (j.ok) { netErr(''); netLoad(); } else netErr(j.msg || '应用失败');
   } catch (e) { netErr('应用失败'); }
 }
-function netBtRender(devs) {
+function netBtRender(devs, pan) {
   const box = document.getElementById('net-bt-devs');
   box.textContent = '';
   devs.forEach(d => {
@@ -8705,16 +8711,38 @@ function netBtRender(devs) {
     b.className = 'storage-btn';
     b.textContent = d.name + (d.connected ? ' ✓' : '') + (d.paired ? ' (' + t('已配对') + ')' : '');
     b.title = d.mac;
-    b.onclick = () => netBtAct(d.mac, d.paired);
+    b.onclick = () => d.paired ? netBtPan(d.mac, !(pan && pan.active && d.connected)) : netBtPair(d.mac);
     box.appendChild(b);
+    if (d.paired) {
+      const rm = document.createElement('button');
+      rm.className = 'storage-btn';
+      rm.textContent = t('移除');
+      rm.title = d.mac;
+      rm.onclick = () => netBtRemove(d.mac);
+      box.appendChild(rm);
+    }
   });
 }
-async function netBtAct(mac, paired) {
+async function netBtPair(mac) {
   try {
-    const j = await netPost(paired ? '/api/net/bt/remove' : '/api/net/bt/pair', { mac });
-    if (!j.ok) netErr(j.msg || '应用失败'); else netErr('');
+    const j = await netPost('/api/net/bt/pair', { mac });
+    if (!j.ok) netErr(j.msg || '配对失败'); else netErr('');
     netLoad();
-  } catch (e) { netErr('应用失败'); }
+  } catch (e) { netErr('配对失败'); }
+}
+async function netBtRemove(mac) {
+  try {
+    const j = await netPost('/api/net/bt/remove', { mac });
+    if (!j.ok) netErr(j.msg || '移除失败'); else netErr('');
+    netLoad();
+  } catch (e) { netErr('移除失败'); }
+}
+async function netBtPan(mac, connect) {
+  try {
+    const j = await netPost('/api/net/bt/pan', { mac, action: connect ? 'connect' : 'disconnect' });
+    if (!j.ok) netErr(j.msg || '蓝牙网络连接失败'); else netErr('');
+    netLoad();
+  } catch (e) { netErr('蓝牙网络连接失败'); }
 }
 async function netBtScan() {
   const box = document.getElementById('net-bt-devs');
@@ -11913,6 +11941,7 @@ def bt_state():
     for d in st["devices"]:
         d["connected"] = d["mac"] in conn
         d["paired"] = d["mac"] in pair
+    st["pan"] = bt_pan_state()
     return st
 
 
@@ -11964,7 +11993,101 @@ def bt_remove(mac):
     if not re.match(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", mac or ""):
         return False, "参数无效"
     _bt("remove", mac)
+    try:
+        subprocess.run(["nmcli", "connection", "delete", _bt_pan_name(mac)],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return True, "ok"
+
+
+def _bt_pan_name(mac):
+    return "tsf-bt-pan-" + (mac or "").replace(":", "").lower()
+
+
+def _bt_pan_ipv4(iface):
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface],
+                             capture_output=True, text=True, timeout=8).stdout
+        for ln in out.splitlines():
+            p = ln.split()
+            if len(p) >= 4 and p[2] == "inet":
+                return p[3]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ""
+
+
+def bt_pan_state():
+    """手机蓝牙共享(PANU)状态: 只看 bnep 网卡, 不跑 nmcli 全量查询, 页面轮询开销小。"""
+    st = {"active": False, "iface": "", "ipv4": ""}
+    for iface in sorted(os.listdir("/sys/class/net")):
+        if not iface.startswith("bnep"):
+            continue
+        st["iface"] = iface
+        st["ipv4"] = _bt_pan_ipv4(iface)
+        st["active"] = bool(st["ipv4"])
+        break
+    return st
+
+
+def bt_pan_connect(mac):
+    """让 SY910 作为 PANU 连到手机热点(Android/iPhone 的蓝牙共享)。
+    NetworkManager 负责 BNEP 建链和 DHCP; 失败时清掉临时 profile, 避免残留。"""
+    if not re.match(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", mac or ""):
+        return False, "参数无效"
+    if not os.path.isdir("/sys/class/bluetooth/hci0"):
+        return False, "未检测到蓝牙"
+    info = _bt("info", mac)
+    if "Paired: yes" not in info:
+        return False, "请先配对手机"
+    name = _bt_pan_name(mac)
+    try:
+        subprocess.run(["nmcli", "connection", "delete", name],
+                       capture_output=True, timeout=10)
+        add = subprocess.run(
+            ["nmcli", "connection", "add", "type", "bluetooth", "con-name", name,
+             "bt-type", "panu", "bluetooth.bdaddr", mac,
+             "ipv4.method", "auto", "ipv6.method", "ignore",
+             "connection.autoconnect", "yes"],
+            capture_output=True, text=True, timeout=15)
+        if add.returncode != 0:
+            return False, (add.stderr or add.stdout).strip()[-160:]
+        up = subprocess.run(["nmcli", "--wait", "20", "connection", "up", name],
+                             capture_output=True, text=True, timeout=35)
+        if up.returncode != 0:
+            subprocess.run(["nmcli", "connection", "delete", name],
+                           capture_output=True, timeout=10)
+            return False, (up.stderr or up.stdout).strip()[-160:]
+        # 给 DHCP 一点时间, 有 IPv4 才算真正可用
+        for _ in range(12):
+            time.sleep(1)
+            st = bt_pan_state()
+            if st["active"]:
+                return True, "蓝牙网络已连接: %s %s" % (st["iface"], st["ipv4"])
+        return True, "蓝牙已连接, 正在等待手机分配 IP"
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        try:
+            subprocess.run(["nmcli", "connection", "delete", name],
+                           capture_output=True, timeout=10)
+        except Exception:
+            pass
+        return False, "连接失败: %s" % str(ex)[:120]
+
+
+def bt_pan_disconnect(mac):
+    if not re.match(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", mac or ""):
+        return False, "参数无效"
+    name = _bt_pan_name(mac)
+    try:
+        r = subprocess.run(["nmcli", "connection", "down", name],
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            # 没连过/已经断开也视为成功, 页面不需要报红
+            return True, "已断开"
+        return True, "蓝牙网络已断开"
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return False, "断开失败: %s" % str(ex)[:120]
 
 
 # ---------- 设备连接与物理存储盘管理 ----------
@@ -23544,6 +23667,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = bt_remove(body.get("mac", ""))
             self._json({"ok": ok, "msg": msg if not ok else "ok"})
+        elif path == "/api/net/bt/pan":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                self._json({"ok": False, "msg": "请求体过大"}, 413)
+                return
+            action = str(body.get("action", "connect"))
+            mac = body.get("mac", "")
+            if action == "disconnect":
+                ok, msg = bt_pan_disconnect(mac)
+            else:
+                ok, msg = bt_pan_connect(mac)
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
         elif path == "/api/usb/attach":
             usb_manual_begin()
             try:
