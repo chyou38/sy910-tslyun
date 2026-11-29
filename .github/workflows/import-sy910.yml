@@ -1,0 +1,20 @@
+name: import-sy910
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import sy910 from source repo
+        run: |
+          git remote add old https://github.com/chyou38/rock3a-tslyun.git
+          git fetch old sy910 --depth=1
+          git checkout -B main FETCH_HEAD
+          git push origin main --force
