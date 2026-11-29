@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.69"
+APP_VERSION = "3.2.70"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -13807,10 +13807,13 @@ def _hw_probe_now():
     if not os.path.exists("/dev/mpp_service"):
         ok = False
         miss.append("无 /dev/mpp_service")
+    if not os.path.isfile(VPU_FFMPEG_BIN):
+        ok = False
+        miss.append("无 ffmpeg-rockchip")
     for args, need, label in ((["-hide_banner", "-encoders"], "h264_rkmpp", "ffmpeg 无 h264_rkmpp"),
                               (["-hide_banner", "-filters"], "scale_rkrga", "ffmpeg 无 scale_rkrga")):
         try:
-            out = subprocess.run([FFMPEG_BIN] + args, capture_output=True, timeout=20
+            out = subprocess.run([VPU_FFMPEG_BIN] + args, capture_output=True, timeout=20
                                  ).stdout.decode("utf-8", "ignore")
             if need not in out:
                 ok = False
@@ -14034,6 +14037,10 @@ def active_skin():
 # ---------------- 多路合成导出 (ffmpeg) ----------------
 FFMPEG_BIN = os.environ.get("TSF_FFMPEG") or "ffmpeg"
 FFPROBE_BIN = os.environ.get("TSF_FFPROBE") or "ffprobe"
+# RK3528/SY910 用独立 ffmpeg-rockchip：只把硬解/硬编/合成路径切过去，
+# 普通软件编码仍走系统静态 ffmpeg，避免缺少 libx264/libass 时破坏原有功能。
+VPU_FFMPEG_BIN = os.environ.get("TSF_VPU_FFMPEG") or "/opt/ffmpeg-rkmpp/bin/ffmpeg"
+VPU_FFPROBE_BIN = os.environ.get("TSF_VPU_FFPROBE") or "/opt/ffmpeg-rkmpp/bin/ffprobe"
 STITCH_DIR = os.environ.get("TSF_CACHE", os.path.join(RUNTIME_DIR, "cache")) + "/stitch-tmp"  # 不用 /tmp: tmpfs 占内存, 大视频会挤爆 RAM
 STITCH_JOBS = {}
 _STITCH_SEEN = {}
@@ -14505,7 +14512,7 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False):
                     if os.path.exists(tmp):
                         os.remove(tmp)
                     if hw:
-                        cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
+                        cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
                                "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                                "-ss", ss, "-i", fp, "-frames:v", "1",
                                "-vf", "scale_rkrga=w=%d:h=-2,hwdownload,format=nv12" % THUMB_W,
@@ -16896,7 +16903,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     # 字幕是软件滤镜, 先 hwdownload 成内存帧烧字幕, h264_rkmpp 直接吃软件帧(无需 hwupload)。
     hw_vf = "scale_rkrga=w=-2:h=%d,hwdownload,format=nv12%s" % (h, sub_chain)
     hw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-              FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+              VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
               "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
               "-ss", "%.2f" % ss, "-t", str(dur), "-i", fp,
               "-vf", hw_vf, "-pix_fmt", "yuv420p",
@@ -16919,7 +16926,8 @@ def _make_push_video(fp, off, quality="480p", dur=30):
             if fc:
                 env["FONTCONFIG_FILE"] = fc
         with Q_SEM:        # 与点播转码共用并发闸门: 设备上 ffmpeg 总数恒定, 叠加会触发内核 lockup 重启
-            for cmd in (hw_cmd, sw_cmd):   # 硬编失败(老片非 H.264 等)自动回退软编
+            # 有水印时走系统 ffmpeg + libx264(subtitles 是软件滤镜); 无水印才走 RK3528 硬编
+            for cmd in ((sw_cmd,) if ass else (hw_cmd, sw_cmd)):   # 硬编失败(老片非 H.264 等)自动回退软编
                 try:
                     os.unlink(tmp)
                 except OSError:
@@ -16965,7 +16973,7 @@ def _transcode_push_upload(src, quality="480p"):
     # 输入是浏览器合成的 webm/mp4(多为 VP8/VP9, rkmpp 硬解不支持), 但编码可以走硬编:
     # 省掉 libx264 占的 3 个核, 整机在推流的同时还能继续播放/转码。失败回退软编。
     hw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
-              FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+              VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
               "-i", src, "-vf", "scale=-2:%d,format=nv12" % h, "-pix_fmt", "yuv420p",
               "-c:v", "h264_rkmpp",
               "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2), "-bufsize", "%dk" % (kbps * 3),
@@ -18294,7 +18302,8 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         # 只看 MPP 节点和脚本本身; 失败自动回退软件(libx264)。
         use_vpu = (os.environ.get("TSF_VPU_TRANSCODE_ON", "0") == "1"
                    and os.access(VPU_TRANSCODE, os.X_OK)
-                   and os.path.exists("/dev/mpp_service"))
+                   and os.path.exists("/dev/mpp_service")
+                   and os.access(VPU_FFMPEG_BIN, os.X_OK))
         # 高画质档: 1080p 试 HEVC (同画质体积省 ~23%, 实测编码还快 2s); 其他档保持 h264 兼容
         enc_kind = ("hevc" if (qv == "1080p" and os.environ.get("TSF_HEVC", "1") != "0") else "h264")
         vpu_cmd = ["sh", "-c",
@@ -18304,7 +18313,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         try:
             rc = None
             if use_vpu:
-                vpu_env = dict(os.environ, FFMPEG=FFMPEG_BIN, FFPROBE=FFPROBE_BIN,
+                vpu_env = dict(os.environ, FFMPEG=VPU_FFMPEG_BIN, FFPROBE=VPU_FFPROBE_BIN,
                                TSF_VPU_ENC_THREADS=enc_threads)
                 rc = _run_transcode_cmd(vpu_cmd, cancel, env=vpu_env)
                 if rc is None:
@@ -19697,10 +19706,12 @@ def lib_push(fn, conf=None):
         dur = probe_duration(p) or 30
         tmp = os.path.join(LIB_DIR, ".push-%d.mp4" % int(time.time()))
         try:
-            if os.access(VPU_TRANSCODE, os.X_OK) and os.path.exists("/dev/mpp_service"):
+            if (os.access(VPU_TRANSCODE, os.X_OK) and os.path.exists("/dev/mpp_service")
+                    and os.access(VPU_FFMPEG_BIN, os.X_OK)):
                 subprocess.run(["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
                                 VPU_TRANSCODE, p, tmp, "960", "720", "24", "1500", "2250", "4500", "0"],
-                               timeout=max(180, dur * 12), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               timeout=max(180, dur * 12), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=dict(os.environ, FFMPEG=VPU_FFMPEG_BIN, FFPROBE=VPU_FFPROBE_BIN))
             else:
                 subprocess.run([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", p,
                                 "-vf", "scale=960:720:force_original_aspect_ratio=decrease,force_divisible_by=2,fps=24",
@@ -19772,7 +19783,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
                               "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
                               "-movflags", "+faststart", joined], timeout=1800)
             if code != 0 or not os.path.isfile(joined) or os.path.getsize(joined) < 1024:
-                code, _ = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                code, _ = _ffrun([VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                                   "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                                   "-f", "concat", "-safe", "0", "-i", lst,
                                   "-vf", "scale_rkrga=w=-2:h=720:format=nv12:reset_sar=1,fps=24",
@@ -19859,7 +19870,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
                     vf = ("hwdownload,format=nv12,"
                           "scale=%d:%d:force_original_aspect_ratio=increase,"
                           "crop=%d:%d,setsar=1,fps=%d,format=nv12" % (cw, ch, cw, ch, fps))
-                code, err = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+                code, err = _ffrun([VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
                                     "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                                     "-i", fp, "-vf", vf, "-an",
                                     "-c:v", "h264_rkmpp", "-rc_mode", "0",
@@ -19901,7 +19912,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
             # 单路也先用 RGA 降到目标高度: 直接拿 2896x1876 原片进合成滤镜会把 CPU 跑满
             # (实测 58s 片子 480p 导出要 174s, 先硬件降采样后 ~20s)
             sp = os.path.join(tmpdir, "c0.mp4")
-            code, err = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
+            code, err = _ffrun([VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
                                 "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                                 "-i", paths[0],
                                 "-vf", "scale_rkrga=w=%d:h=%d,hwdownload,format=nv12,fps=%d,format=nv12"
@@ -19932,7 +19943,10 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
             fail("水印生成失败 (设备缺少中文字体?) — 请点「安装字体」后重试")
             return
 
-        cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
+        # 无水印走 RK3528 硬编；有水印时 subtitles 是软件滤镜，仍需系统 ffmpeg+libx264
+        final_ff = FFMPEG_BIN if ass else VPU_FFMPEG_BIN
+        final_enc = "libx264" if ass else "h264_rkmpp"
+        cmd = [final_ff, "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1"]
         for f in small:
             cmd += ["-i", f]
         fc = []
@@ -19952,7 +19966,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
             fc.append("%s%s[vout]" % (last, sub))
             last = "[vout]"
         cmd += ["-filter_complex", ";".join(fc), "-map", last, "-map", "0:a?",
-                "-c:v", "h264_rkmpp", "-b:v", "%dk" % max(900, (OW * OH) // 800),
+                "-c:v", final_enc, "-b:v", "%dk" % max(900, (OW * OH) // 800),
                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                 "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", out_path]
         env = dict(os.environ)
@@ -20845,7 +20859,7 @@ def _composite_cmd(paths, qv):
     except Exception:
         pass
     layout, ow, oh = _composite_layout(len(paths), cw, ch)
-    cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
+    cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
     for fp in paths:
         # 预转好的目标档直接当输入, 省一次 4K 硬解 + RGA 缩放
         src = _variant_play(fp, qv) if qv != "orig" else ""

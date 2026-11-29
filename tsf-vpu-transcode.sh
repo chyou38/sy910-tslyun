@@ -1,5 +1,5 @@
 #!/bin/bash
-# RK3568 ffmpeg-rockchip 全硬件转码:
+# RK3528 ffmpeg-rockchip 全硬件转码:
 #   h264_rkmpp/hevc_rkmpp 硬解 -> scale_rkrga 硬件缩放(DRM_PRIME 零拷贝) -> h264_rkmpp 硬编
 # 输出标准 H.264 MP4(faststart + 原音轨), 供远程 360p/480p/720p 播放。
 # 参数与旧版一致: SRC DST W H FPS BITRATE(kbps) MAXRATE(kbps) BUF(kbps) LIMIT(秒,0=完整)
@@ -11,8 +11,8 @@ DST=${2:?destination mp4 required}
 W=${3:-480}; H=${4:-360}; FPS=${5:-24}
 BITRATE=${6:-600}; MAXRATE=${7:-900}; BUF=${8:-1800}; LIMIT=${9:-0}
 ENC_KIND=${10:-h264}
-FFMPEG=${FFMPEG:-/opt/rkmpp/bin/ffmpeg}
-FFPROBE=${FFPROBE:-/opt/rkmpp/bin/ffprobe}
+FFMPEG=${FFMPEG:-/opt/ffmpeg-rkmpp/bin/ffmpeg}
+FFPROBE=${FFPROBE:-/opt/ffmpeg-rkmpp/bin/ffprobe}
 
 [ -e /dev/mpp_service ] || { echo "没有 /dev/mpp_service" >&2; exit 2; }
 [ -x "$FFMPEG" ] || { echo "没有 ffmpeg-rockchip" >&2; exit 2; }

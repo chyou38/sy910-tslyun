@@ -1,13 +1,13 @@
 {
-  "version": "3.2.69",
+  "version": "3.2.70",
   "date": "2026-11-30",
   "notes": [
-    "SY910 预缓冲缓存迁移到归档盘：TSF_PREVIEW_CACHE 指向 tsf-data/cache/preview-cache",
-    "归档额度计算同时预留预缓冲 30G，避免预缓冲挤占归档水位",
-    "存储初始化/换盘脚本同步创建并迁移预缓冲目录"
+    "SY910 按 RK3528 原生 MPP/RGA 启用硬件解码",
+    "新增独立 ffmpeg-rockchip，硬解/硬编/RGA 只走硬件路径，软件回退保持静态 ffmpeg",
+    "缩略图、预缓冲、下载转码、六路合成都切到 RK3528 硬件解码"
   ],
   "sha256": {
-    "sentry-viewer.py": "7511bc8c5a5dd6956f234133c439dcb82df33616ed33612c2e2d83c896da12d3",
+    "sentry-viewer.py": "8ab1ab483222587856781f947aa9f57110ae94a7042577e4467ba6761a2e1d1b",
     "scripts/tesla-gadget.sh": "e297115b1fb2aa266e3d7b4c2441bc8ae3c3728ae27870eb8f9170312032cb56",
     "scripts/tesla-sync.sh": "5eb6149021828b611da2fbc5ca845910e644b117c6217a66b9f1bd56ada7a4ce",
     "scripts/usb-selfheal.sh": "8d7e643f01256bffa72fb5da429eb56d2923879302893c66c303ffa5d6fe7942",
@@ -15,5 +15,5 @@
     "scripts/tsf-check.sh": "9068ca9ab74103a7f5f5e3f0dae9945243911cef7bb4200da9d3d744372f87c4",
     "tesla-live-sync.py": "d75f72c3315368099953715dcddcc4b371719a735bd11d7cd1e80ecf322b8c91"
   },
-  "sig": "rtzgE++GT1r6PVXBdzizBQH1C+llYBHRo+v4SsfO/H8RfXgpMtJEdksw5HkXDaIoLJ9GMsUP8dI7fO2eR3jSDQ=="
+  "sig": "9Sj97tYD1LwCH/bQGFINH1H7bIK68YuKbHttJqkWq/FdeUNH3M8Lz3JWHZ8f9NXwZsSMjG7QywoCxRnIPlpoBQ=="
 }
