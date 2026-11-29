@@ -14,6 +14,7 @@ TSF_STATE_DIR=${TSF_STATE_DIR:-/etc/.tsf-state}
 IMG=$(sed -n 's/^TSF_IMG=//p' "$CONF")
 ARCHIVE=$(sed -n 's/^TSF_ARCHIVE=//p' "$CONF")
 CACHE=$(sed -n 's/^TSF_CACHE=//p' "$CONF")
+PREVIEW=$(sed -n 's/^TSF_PREVIEW_CACHE=//p' "$CONF")
 CUR=$(findmnt -n -T "$IMG" -o SOURCE 2>/dev/null || true)
 [ "$CUR" = "$DEV" ] && { echo "already"; exit 0; }
 
@@ -89,14 +90,22 @@ if [ "$ADOPT" -eq 0 ]; then
     if [ -d "$CACHE" ]; then
         safe_move "$CACHE" "$NEW/tsf-data/cache"
     fi
+    # 预缓冲单独指定时也一并搬到归档盘；如果它本来就在 CACHE 里，
+    # 上面的整目录搬迁已经带走，这里源路径不存在会自动跳过。
+    mkdir -p "$NEW/tsf-data/cache"
+    if [ -n "$PREVIEW" ] && [ "$PREVIEW" != "$NEW/tsf-data/cache/preview-cache" ]; then
+        safe_move "$PREVIEW" "$NEW/tsf-data/cache/preview-cache"
+    fi
 fi
 
 mkdir -p "$NEW/tsf-data/archive/SentryClips" "$NEW/tsf-data/archive/SavedClips" \
          "$NEW/tsf-data/archive/RecentClips" "$NEW/tsf-data/archive/.skins" \
          "$NEW/tsf-data/archive/boombox-queue" "$NEW/tsf-data/archive/boombox-done" \
-         "$NEW/tsf-data/archive/files" "$NEW/tsf-data/cache/thumbs" "$NEW/tsf-data/cache/tel-cache"
+         "$NEW/tsf-data/archive/files" "$NEW/tsf-data/cache/thumbs" "$NEW/tsf-data/cache/tel-cache" \
+         "$NEW/tsf-data/cache/preview-cache" "$NEW/tsf-data/cache/res-cache"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|" "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
+grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
 
 umount "$NEW"
 umount "$MNT" 2>/dev/null || true

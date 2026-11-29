@@ -106,11 +106,13 @@ mount "$PART" "$MNT"
 
 mkdir -p "$DATA/archive/SentryClips" "$DATA/archive/SavedClips" "$DATA/archive/RecentClips" \
          "$DATA/archive/.skins" "$DATA/archive/boombox-queue" "$DATA/archive/boombox-done" \
-         "$DATA/archive/files" "$DATA/cache/thumbs" "$DATA/cache/tel-cache"
+         "$DATA/archive/files" "$DATA/cache/thumbs" "$DATA/cache/tel-cache" \
+         "$DATA/cache/preview-cache" "$DATA/cache/res-cache"
 
 sh "$TSF_DIR/prepare-teslacam.sh" "$DATA/teslacam.img" "$SIZE_GB" "$TSF_DIR/mkexfat.py"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|" "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
+grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
 
 systemctl restart tesla-gadget.service tesla-live.service
 # 成功: 丢弃快照, 让新配置成为基线; 之后 cleanup 不再回滚。

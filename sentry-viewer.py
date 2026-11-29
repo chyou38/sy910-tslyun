@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.68"
+APP_VERSION = "3.2.69"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -14706,7 +14706,8 @@ RES_FPS = {"360p": 24, "480p": 24, "720p": 24, "1080p": 24}
 # v9: 码控分档(360p/480p CBR, 720p+ VBR+QP 限幅) + 1080p 试 HEVC(hvc1) -> 旧档必须重建。
 RES_ENC_VER = "9"
 RES_DIR = os.environ.get("TSF_CACHE", os.path.join(RUNTIME_DIR, "cache")) + "/res-cache"
-# 10 秒预缓冲单独放系统盘, 体积小、可让外接盘空闲待机; 完整转码缓存仍走 RES_DIR。
+# 10 秒预缓冲默认放系统盘; SY910/空间紧张设备可用 TSF_PREVIEW_CACHE 指到归档盘。
+# 与归档同盘时 _archive_quota() 会为它预留 PREVIEW_QUOTA，避免挤占归档水位。
 PREVIEW_DIR = os.environ.get("TSF_PREVIEW_CACHE", os.path.join(RUNTIME_DIR, "preview-cache"))
 APP_LOG_DIR = os.environ.get("TSF_APP_LOG_DIR", os.path.join(RUNTIME_DIR, "app-logs"))
 PREVIEW_QUOTA = 30 * 1024 * 1024 * 1024   # 预缓冲视频单独 30G; 缩略图另算, 不再挤占这个额度
@@ -14950,7 +14951,7 @@ PRUNED_FILE = os.path.join(ARCHIVE, ".pruned")                        # 墓碑: 
 def _archive_quota():
     """归档分配额度实时拉取: 镜像与归档同盘时 = 整盘格式化容量 - 虚拟U盘镜像标称容量。
     与初始化分配口径一致; 不同盘或取不到时返回 0 (调用方自行回退)。
-    缩略图缓存若和归档同盘, 预留独立 THUMB_QUOTA; 预缓冲在系统盘, 不占这里。"""
+    缩略图/预缓冲缓存若和归档同盘, 各自预留独立额度, 不挤占归档水位。"""
     try:
         if os.stat(IMG).st_dev != os.stat(ARCHIVE).st_dev:
             return 0
@@ -14960,7 +14961,12 @@ def _archive_quota():
         reserve = 0
         try:
             if os.stat(THUMB_DIR).st_dev == os.stat(ARCHIVE).st_dev:
-                reserve = THUMB_QUOTA
+                reserve += THUMB_QUOTA
+        except OSError:
+            pass
+        try:
+            if os.stat(PREVIEW_DIR).st_dev == os.stat(ARCHIVE).st_dev:
+                reserve += PREVIEW_QUOTA
         except OSError:
             pass
         return max(0, hf.f_blocks * hf.f_frsize - os.stat(IMG).st_size - reserve)
