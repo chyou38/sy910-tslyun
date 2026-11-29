@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.73"
+APP_VERSION = "3.2.74"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2813,24 +2813,6 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div id="net-bt-devs" style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0"></div>
     <div class="hint" id="net-err" style="display:none;color:#e8443f"></div>
   </div>
-  <div id="tab-fan" style="display:none">
-    <div class="stabsec">风扇</div>
-    <div class="hint">自动：45°C 以下停转，45.5°C 起转（最低 50%），75°C 全速；手动立即生效。</div>
-    <div class="brandrow" style="margin-top:8px">
-      <select id="fan-mode" class="storage-select" onchange="fanModeChange()">
-        <option value="auto">自动温控</option>
-        <option value="manual">手动定速</option>
-      </select>
-    </div>
-    <div class="storage-slider-row" id="fan-manual-row">
-      <span>风扇转速</span>
-      <input id="fan-duty" class="storage-range" type="range" min="0" max="100" value="50" oninput="document.getElementById('fan-duty-text').textContent=this.value+'%'">
-      <span id="fan-duty-text" class="storage-percent">50%</span>
-    </div>
-    <div class="hint" id="fan-live">当前温度 -- · 当前占空比 --</div>
-    <div class="brandrow"><button class="primary" onclick="fanSave()">保存风扇设置</button></div>
-    <div class="hint" id="fan-err" style="display:none;color:#e8443f"></div>
-  </div>
   <div id="tab-audio" style="display:none">
     <div class="stabsec">锁车语音</div>
     <div class="hint">音频写入车机U盘根目录；命名为 LockChime.wav 即为锁车音，随归档同步写入。</div>
@@ -3597,6 +3579,9 @@ let multiMode = false;
    单路仍按用户选择走(原画/1080p 都可以)。这是解码能力限制, 所以手动锁定 qMode 也照样压。 */
 function effQ(n) {
   n = (n == null) ? document.querySelectorAll('#vgrid video').length : n;
+  /* 六路原生固定 360p: 手机同时硬解 6 条 720p/4K 会触发解码器排队,
+     WiFi 也要同时扛 6 份大码流; 360p 预缓冲/完整档是当前 SY910 实测最稳的合体档。 */
+  if (n >= 5) return '360p';
   if (n >= 3 && (curQ === 'orig' || curQ === '1080p')) return '720p';
   return curQ;
 }
@@ -4494,8 +4479,9 @@ function ovLookahead(main) {
   const n = ovTL.n || 1;
   if (ovClipIx >= n - 1) return;                 // 已是最后一段, 无下一段
   const dur = main.duration || 0;
-  if (dur <= PREV_SEC + 2) return;               // 还是预览短档, 时长不可信, 不预判
-  if (dur - (main.currentTime || 0) > 8) return; // 距段尾 >8s 不触发
+  const segDur = ovTL.dur || dur || 0;
+  /* 预览档本身可能就是 30s 完整片: 不能再因 duration<=PREV_SEC 跳过, 否则下一段永远不预转 */
+  if (segDur && (segDur - (main.currentTime || 0)) > 8) return; // 距段尾 >8s 不触发
   if (ovLADone === ovClipIx) return;             // 本段已触发过
   ovLADone = ovClipIx;
   const gv = ovPickVids(ovEv, ovClipIx + 1) || [];
@@ -4503,7 +4489,7 @@ function ovLookahead(main) {
   if (!paths.length) return;
   try {
     fetch('/api/playback/lookahead', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({sid: playbackSid, q: ovQ, sec: PREV_SEC, paths: paths}), keepalive: true}).catch(() => {});
+      body: JSON.stringify({sid: playbackSid, q: effQ(gv.length), sec: PREV_SEC, paths: paths}), keepalive: true}).catch(() => {});
   } catch (e) {}
 }
 /* 二级播放页的行车数据: 跟随当前分钟段的 SEI */
@@ -4959,7 +4945,8 @@ function ovBuildGrid(ev, ix) {
     if (OPEN_AUTOPLAY || ovWantPlay) ovPlayAll();   /* 关掉自动播放时停在模糊占位; 但已经在播的切段要接着播 */
     if (!compOn) {
       try { fetch('/api/kick', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paths: vids.map(v => v.url), q: ovQ }) }).catch(() => {}); } catch (e) {}
+        body: JSON.stringify({ paths: vids.map(v => v.url), q: effQ(vids.length),
+          sid: playbackSid || '' }) }).catch(() => {}); } catch (e) {}
     }
   } else {
     ovMask(true, '没有可播放的画面', '这条事件没有视频文件');
@@ -5136,8 +5123,16 @@ function ovSwapFull(tries) {
   const gen = ovGen;
   if (ovSwapRetry) { clearTimeout(ovSwapRetry); ovSwapRetry = null; }
   if (ovSwapGuard) { clearTimeout(ovSwapGuard); ovSwapGuard = null; }
-  ovSwapping = true;
   const main = vs[0], at = main.currentTime || 0;
+  const six = vs.length >= 5;
+  /* 六路短片段(30s)的 360p 预览就是整条, 不要为了“完整档”再换 720p/4K,
+     一到 25s 就换大文件正是六路同时卡在缓冲的主要原因。 */
+  if (six && (main.duration || 0) <= PREV_SEC + 2) {
+    main._qswapped = true;
+    return;
+  }
+  const swapQ = six ? '360p' : ovQ;
+  ovSwapping = true;
   let pending = vs.length, doneFlag = false;
   const finish = () => {
     if (doneFlag || gen !== ovGen) return;
@@ -5159,7 +5154,8 @@ function ovSwapFull(tries) {
     try { v.pause(); } catch (e) {}
     ovHoldFrame(v.parentElement); v._hasFrame = false;
     v.parentElement.classList.remove('playing', 'frame');
-    v.src = v._base + (v._base.indexOf('?') >= 0 ? '&' : '?') + 'q=' + ovQ + '&t=' + Date.now();
+    v.src = v._base + (v._base.indexOf('?') >= 0 ? '&' : '?') + 'q=' + swapQ +
+      (six ? '&preview=' + PREV_SEC : '') + '&t=' + Date.now();
     v.addEventListener('loadedmetadata', () => {
       if (gen !== ovGen) return;
       try { v.currentTime = Math.min(at, Math.max(0, (v.duration || 0) - 0.5)); } catch (e) {}
@@ -5229,8 +5225,10 @@ function ovCoverSync() {
 function ovSeek(val) {
   const vs = ovVids(), main = vs[0];
   if (!main) return;
-  /* 进度条是整条视频的总长: 拖到别的分钟就切段再落到段内位置 */
-  const segDur = ovTL.dur || ((main.duration && main.duration > PREV_SEC + 2) ? main.duration : 60);
+  /* 进度条是整条视频的总长: 拖到别的分钟就切段再落到段内位置。
+     六路预览每段 30s, 不能再用 60s 兜底, 否则所有落点都被算到段尾并回跳。 */
+  const sixView = vs.length >= 5;
+  const segDur = ovTL.dur || ((sixView && main.duration > 2) ? main.duration : ((main.duration && main.duration > PREV_SEC + 2) ? main.duration : 60));
   const n = ovTL.n || 1, total = segDur * n;
   const gt = total * (+val / 1000);
   const idx = Math.max(0, Math.min(n - 1, Math.floor(gt / segDur)));
@@ -5316,10 +5314,13 @@ function ovFsTap() {
 })();
 /* 整条时间轴: 进度条/时钟按"段数 × 单段时长"算, 拖到别的分钟就切段 */
 function ovClock(ct, dur) {
-  if (dur && dur > PREV_SEC + 2 && dur > (ovTL.dur || 0)) ovTL.dur = dur;
+  const sixView = ovVids().length >= 5;
+  /* 六路的 360p 预览正好是 30s 整段, duration 不会大于 PREV_SEC+2;
+     旧逻辑因此一直拿 60s 估算, 拖到 40% 就被算到下一段并落点超界, 回跳 0/1s。 */
+  if (dur && (dur > PREV_SEC + 2 || (sixView && dur > 2)) && dur > (ovTL.dur || 0)) ovTL.dur = dur;
   const n = ovTL.n || 1;
   /* 还没拿到任何一段时长时按 60 秒/段估算, 免得一进页面显示成 00:59 */
-  const segDur = ovTL.dur || (dur && dur > PREV_SEC + 2 ? dur : 60);
+  const segDur = ovTL.dur || ((sixView && dur > 2) ? dur : (dur && dur > PREV_SEC + 2 ? dur : 60));
   const total = segDur * n;
   const gt = Math.min(total, (ovClipIx || 0) * segDur + (ct || 0));
   const s = document.getElementById('ovseek'), c = document.getElementById('ovcur');
@@ -8296,8 +8297,8 @@ function doLogout() {
 let storageTimer = null;
 function stab(which) {
   /* 一个页签可以带多块内容: 车辆个性化=锁车语音+涂装, 设置=风扇+杂项 */
-  const GROUPS = { car: ['audio', 'wraps'], settings: ['fan', 'debug', 'skin', 'lang', 'update'], doctor: ['doctor'] };
-  const ALL = ['net', 'files', 'audio', 'wraps', 'notify', 'app', 'auth', 'doctor', 'lang', 'skin', 'fan', 'brand', 'debug', 'update'];
+  const GROUPS = { car: ['audio', 'wraps'], settings: ['debug', 'skin', 'lang', 'update'], doctor: ['doctor'] };
+  const ALL = ['net', 'files', 'audio', 'wraps', 'notify', 'app', 'auth', 'doctor', 'lang', 'skin', 'brand', 'debug', 'update'];
   const show = GROUPS[which] || [which];
   ALL.forEach(k => {
     const t = document.getElementById('tab-' + k);
@@ -8306,11 +8307,9 @@ function stab(which) {
   document.querySelectorAll('.stabs .stab').forEach(b => b.classList.remove('active'));
   const cur = document.getElementById('st-' + which);
   if (cur) cur.classList.add('active');
-  if (fanTimer) { clearInterval(fanTimer); fanTimer = null; }
   if (netTimer) { clearInterval(netTimer); netTimer = null; }
   if (storageTimer) { clearInterval(storageTimer); storageTimer = null; }
   if (which === 'settings') {
-    fanLoad(); fanTimer = setInterval(fanTick, 5000);
     dbgLoad();
     applyStyle(savedStyle());
     renderLangGrid();
@@ -8483,52 +8482,6 @@ async function doctorRun(force) {
     doctorBusy = false;
     btn.disabled = false;
     btn.textContent = '立即检查';
-  }
-}
-
-/* ---------- 风扇设置 ---------- */
-let fanTimer = null;
-function fanModeChange() {
-  const manual = document.getElementById('fan-mode').value === 'manual';
-  document.getElementById('fan-manual-row').style.opacity = manual ? '1' : '.45';
-}
-function fanLive(j) {
-  const tp = (j.temp == null) ? '--' : j.temp.toFixed(1) + '°C';
-  const du = (j.duty == null) ? '--' : j.duty + '%';
-  document.getElementById('fan-live').textContent = t('当前温度') + ' ' + tp + ' · ' + t('当前占空比') + ' ' + du;
-}
-function fanErr(msg) {
-  const e = document.getElementById('fan-err');
-  if (msg) { e.textContent = t(msg); e.style.display = ''; }
-  else e.style.display = 'none';
-}
-async function fanLoad() {
-  try {
-    const j = await (await fetch('/api/fan')).json();
-    document.getElementById('fan-mode').value = j.mode || 'auto';
-    const d = (j.manual == null) ? 50 : j.manual;
-    document.getElementById('fan-duty').value = d;
-    document.getElementById('fan-duty-text').textContent = d + '%';
-    fanModeChange();
-    fanLive(j);
-    fanErr(j.present ? '' : '风扇不可用: 未启用 overlay 或温控服务未运行');
-  } catch (e) {
-    fanErr('读取风扇状态失败');
-  }
-}
-async function fanTick() {
-  try { fanLive(await (await fetch('/api/fan')).json()); } catch (e) {}
-}
-async function fanSave() {
-  const mode = document.getElementById('fan-mode').value;
-  const manual = +document.getElementById('fan-duty').value;
-  try {
-    const r = await fetch('/api/fan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, manual }) });
-    const j = await r.json();
-    if (j.ok) { fanErr(''); fanLoad(); }
-    else fanErr(j.msg || '保存失败');
-  } catch (e) {
-    fanErr('保存失败');
   }
 }
 
@@ -21917,8 +21870,6 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             force = q.get("refresh", ["0"])[0] in ("1", "true", "yes")
             self._json(doctor_report(force))
-        elif path == "/api/fan":
-            self._json(fan_state())
         elif path == "/api/net":
             self._json(net_state())
         elif path == "/api/stitch/status":
@@ -22983,11 +22934,11 @@ class Handler(BaseHTTPRequestHandler):
                             or not os.path.isfile(fp):
                         skipped += 1
                         continue
-                    # 预转白名单: 只有哨兵 / 手动保存。行车记录片段滚动淘汰, 预转的缓存
-                    # 马上作废, 只会让设备持续满载转码; 在服务端兜住, 旧版页面缓存也拦得住。
-                    # 注意: 只管「提前预转」, 用户真点开时 /media 的按需转码不受影响。
+                    # 预转白名单: 哨兵/手动保存默认允许; 带播放会话 sid 的行车记录也允许。
+                    # 行车记录滚动淘汰, 所以只在用户真点开六路(有 sid)时给当前这几段预热,
+                    # 不后台扫全目录; 否则缓存很快作废、设备持续满载。
                     rel = os.path.relpath(fp, ARCHIVE).replace(os.sep, "/")
-                    if not rel.startswith(("SentryClips/", "SavedClips/")):
+                    if not rel.startswith(("SentryClips/", "SavedClips/")) and not sid:
                         skipped += 1
                         continue
                     if _variant_ready(fp, qv):
@@ -23593,13 +23544,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = bt_remove(body.get("mac", ""))
             self._json({"ok": ok, "msg": msg if not ok else "ok"})
-        elif path == "/api/fan":
-            body = self._read_json()
-            if body == "TOOBIG" or not isinstance(body, dict):
-                self._json({"ok": False, "msg": "请求体过大"}, 413)
-                return
-            ok, msg = fan_apply(body.get("mode", "auto"), body.get("manual", 50))
-            self._json({"ok": ok, "msg": "风扇设置已保存, 立即生效" if ok else msg}, 200 if ok else 400)
         elif path == "/api/usb/attach":
             usb_manual_begin()
             try:
