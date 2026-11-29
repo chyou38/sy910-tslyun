@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.66"
+APP_VERSION = "3.2.67"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -11632,6 +11632,137 @@ def _ap_conf():
     return d
 
 
+# ---------- SY910 原生 AP 兼容 ----------
+# SY910 的 tsf-ap.sh 直接复用 wlan0，配置在 ap.json；ROCK 3A 的
+# /etc/tsf-ap.conf + tsf-hotspot.service 不适用，这里用开关隔离。
+AP_LEGACY = os.environ.get("TSF_AP_LEGACY", "0").strip().lower() in ("1", "true", "yes", "on")
+AP_JSON = os.path.join(RUNTIME_DIR, "ap.json")
+AP_SCRIPT = os.path.join(RUNTIME_DIR, "tsf-ap.sh")
+AP_LEGACY_STATE = "/run/tsf-ap.on"
+
+
+def _ap_legacy_conf():
+    c = {"ssid": "SY910-Setup", "psk": "244466666", "channel": 6,
+         "ip": "192.168.4.1", "prefix": 24}
+    try:
+        with open(AP_JSON, encoding="utf-8") as f:
+            j = json.load(f)
+        if isinstance(j, dict):
+            c.update(j)
+    except (OSError, ValueError):
+        pass
+    return c
+
+
+def _ap_legacy_up():
+    if os.path.exists(AP_LEGACY_STATE):
+        return True
+    try:
+        return subprocess.run(["pgrep", "-x", "hostapd"], capture_output=True,
+                              timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+def _ap_legacy_sta():
+    try:
+        out = subprocess.run([_tool("iw"), "dev", "wlan0", "link"], capture_output=True,
+                             text=True, timeout=10).stdout
+        return any(l.strip().startswith("SSID:") for l in out.splitlines())
+    except Exception:
+        return False
+
+
+def _ap_legacy_uplink():
+    try:
+        out = subprocess.run(["ip", "route", "show", "default"], capture_output=True,
+                             text=True, timeout=10).stdout
+        return bool(out.strip())
+    except Exception:
+        return False
+
+
+def _ap_legacy_state():
+    c = _ap_legacy_conf()
+    up = _ap_legacy_up()
+    st = {
+        "enable": up,
+        "mode": "1" if up else "0",
+        "ssid": str(c.get("ssid") or "SY910-Setup"),
+        "psk": str(c.get("psk") or ""),
+        "hw_mode": "g",
+        "channel": str(c.get("channel") or 6),
+        "band": "2g",
+        "ch_mode": "manual",
+        "ch_manual": str(c.get("channel") or 6),
+        "sta_connected": _ap_legacy_sta(),
+        "wired_net": _ap_legacy_uplink(),
+        "up": up,
+        "clients": 0,
+    }
+    if up:
+        try:
+            out = subprocess.run([_tool("iw"), "dev", "wlan0", "station", "dump"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            st["clients"] = out.count("Station ")
+        except Exception:
+            pass
+    return st
+
+
+def _ap_legacy_apply(enable, ssid, psk, band="auto", ch_mode="auto", ch_manual=0):
+    ssid = (ssid or "").strip()
+    psk = (psk or "").strip()
+    if not ssid or len(ssid) > 32:
+        return False, "参数无效"
+    if psk and not 8 <= len(psk) <= 63:
+        return False, "参数无效"
+    if band == "5g":
+        return False, "SY910 板载 WiFi 仅支持 2.4G 热点"
+    mode = enable if isinstance(enable, str) else ("1" if enable else "0")
+    mode = mode.strip().lower()
+    mode = "1" if mode in ("1", "true", "on") else ("auto" if mode == "auto" else "0")
+    try:
+        ch = int(ch_manual or 0)
+    except (TypeError, ValueError):
+        ch = 0
+    if ch_mode == "manual" and not (1 <= ch <= 13):
+        return False, "信道无效(2.4G:1-13)"
+    c = _ap_legacy_conf()
+    c["ssid"] = ssid
+    if psk:
+        c["psk"] = psk
+    if ch_mode == "manual":
+        c["channel"] = ch
+    c["ip"] = c.get("ip") or "192.168.4.1"
+    c["prefix"] = c.get("prefix") or 24
+    try:
+        with open(AP_JSON, "w", encoding="utf-8") as f:
+            json.dump(c, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.chmod(AP_JSON, 0o600)
+    except OSError as ex:
+        return False, "保存 AP 配置失败: %s" % ex
+    run = mode == "1"
+    if mode == "auto":
+        run = not (_ap_legacy_sta() or _ap_legacy_uplink())
+    cmd = "up" if run else "down"
+    try:
+        r = subprocess.run(["sh", AP_SCRIPT, cmd], capture_output=True,
+                           text=True, timeout=90)
+    except Exception as ex:
+        return False, "执行 tsf-ap.sh 失败: %s" % ex
+    if r.returncode != 0:
+        tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-2:]
+        return False, "热点%s失败: %s" % ("启动" if run else "关闭", " / ".join(tail)[-160:])
+    if run:
+        time.sleep(3)
+        if not _ap_legacy_up():
+            return False, "热点未启动，请查看 /var/log/tsf-ap.log"
+        return True, "热点已启动 (SY910-Setup)"
+    return True, "热点已关闭"
+
+
 def _freq_to_channel(freq):
     if freq >= 5000:
         return "a", (freq - 5000) // 5
@@ -11641,6 +11772,8 @@ def _freq_to_channel(freq):
 
 
 def ap_state():
+    if AP_LEGACY:
+        return _ap_legacy_state()
     c = _ap_conf()
     st = {"enable": c["AP_ENABLE"] == "1", "mode": c["AP_ENABLE"], "ssid": c["AP_SSID"],
           "psk": c["AP_PSK"], "hw_mode": c["AP_HW_MODE"], "channel": c["AP_CHANNEL"],
@@ -11658,6 +11791,8 @@ def ap_state():
 
 
 def ap_apply(enable, ssid, psk, band="auto", ch_mode="auto", ch_manual=0):
+    if AP_LEGACY:
+        return _ap_legacy_apply(enable, ssid, psk, band, ch_mode, ch_manual)
     if not ssid or len(ssid) > 32:
         return False, "参数无效"
     mode = enable if isinstance(enable, str) else ("1" if enable else "0")
