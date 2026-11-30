@@ -208,8 +208,8 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.75"
-OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/rock3a-tslyun")
+APP_VERSION = "3.2.80"
+OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
 _OTA_CHANNEL_DEFAULT = "stable"
@@ -2764,7 +2764,25 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div id="net-saved" style="display:flex;flex-direction:column;gap:6px;margin:6px 0"></div>
     <div class="brandrow"><input class="ninput" id="net-ssid" placeholder="SSID" autocomplete="off"></div>
     <div class="brandrow"><input class="ninput" id="net-psk" type="password" placeholder="无线密码 (留空为开放网络)" autocomplete="new-password"></div>
-    <div class="brandrow"><button class="primary" onclick="netApplyWifi()">连接无线</button></div>
+    <div class="brandrow"><button class="primary" id="net-wifi-now-btn" onclick="netApplyWifi()">连接无线</button></div>
+    <div class="hint">连着盒子热点配网时不要点“连接无线”：同一张网卡不能同时做热点和上网，点了热点会断、页面也会失联。</div>
+    <b style="font-size:13px;margin-top:10px;display:block">开机自动连接（热点配网专用）</b>
+    <div class="hint">在盒子热点下填好 WiFi 名称和密码，只保存不立即切换；下次开机盒子会自己连上，热点不会中途断开。</div>
+    <div class="brandrow"><input class="ninput" id="net-boot-ssid" placeholder="WiFi 名称 (SSID)" autocomplete="off"></div>
+    <div class="brandrow"><input class="ninput" id="net-boot-psk" type="password" placeholder="WiFi 密码 (8-63 位)" autocomplete="new-password"></div>
+    <div class="brandrow"><button class="primary" onclick="netSaveBootWifi()">保存，重启后自动连接</button></div>
+    <div class="hint" id="net-boot-msg" style="display:none"></div>
+    <b style="font-size:13px;margin-top:10px;display:block">USB 直连电脑</b>
+    <div class="hint" id="net-usb-live">--</div>
+    <div class="brandrow">
+      <select id="net-usb-mode" class="storage-select">
+        <option value="rndis">Windows（RNDIS，免驱）</option>
+        <option value="ecm">Linux / macOS（ECM，免驱）</option>
+      </select>
+    </div>
+    <div class="brandrow"><button class="primary" onclick="netSaveUsbMode()">保存 USB 网口模式</button></div>
+    <div class="hint">USB 网卡：盒子 10.10.10.2，电脑 DHCP 10.10.10.3；浏览器开 http://10.10.10.2。切换会重建 USB 复合设备，车机虚拟 U 盘会短暂断开，请在不写盘时操作；保存后重启生效。</div>
+    <div class="hint" id="net-usb-msg" style="display:none"></div>
     <b style="font-size:13px;margin-top:10px;display:block">个人热点</b>
     <div class="hint" id="net-ap-live">--</div>
     <div class="brandrow">
@@ -2915,7 +2933,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
           <button class="arc-btn" onclick="saveArchiveSched()">保存</button>
           <button class="arc-btn" onclick="archiveNow()">立即归档</button>
         </div>
-        <div class="hint">按间隔搬运车机片段；车机写入时自动顺延，「立即归档」空闲后马上执行。</div>
+        <div class="hint">按间隔搬运车机片段；行车/写入中照常归档（只读搬运、自动让 I/O），「立即归档」马上执行。</div>
       </div>
       <div class="arc-clean">
         <div class="arc-clean-head"><b>归档自动清理</b><span class="hint" id="arc-clean-last">尚未清理</span></div>
@@ -6317,8 +6335,8 @@ async function loadArchiveSched() {
       const pct = (typeof j.pct === 'number') ? Math.max(0, Math.min(100, Math.round(j.pct))) : null;
       const pctTxt = pct !== null ? ('已归档 ' + pct + '%') : '';
       if (j.running) t = pctTxt ? ('归档中 · ' + pctTxt) : '归档中…';
-      else if (j.car_writing && (j.queued || j.next_in <= 0)) t = (pctTxt ? pctTxt + ' · ' : '') + '车机写入中 · 空闲后归档';
-      else if (j.queued) t = (pctTxt ? pctTxt + ' · ' : '') + '已排队 · 车机空闲后马上归档';
+      else if (j.car_writing && (j.queued || j.next_in <= 0)) t = (pctTxt ? pctTxt + ' · ' : '') + '车机写入中 · 照常归档';
+      else if (j.queued) t = (pctTxt ? pctTxt + ' · ' : '') + '已排队 · 马上归档';
       else if (j.last) t = (pctTxt ? pctTxt + ' · ' : '') + '上次 ' + new Date(j.last * 1000).toLocaleTimeString() + ' · 约 ' + Math.max(1, Math.ceil((j.next_in || 0) / 60)) + ' 分钟后下一轮';
       else t = pctTxt ? (pctTxt + ' · 待首轮归档') : '待首轮归档';
       st.textContent = t;
@@ -8489,6 +8507,7 @@ async function doctorRun(force) {
 
 /* ---------- 网络设置 ---------- */
 let netTimer = null;
+let netApUp = false;
 function netWMode() {
   document.getElementById('net-static').style.display =
     document.getElementById('net-wmode').value === 'static' ? '' : 'none';
@@ -8509,6 +8528,9 @@ function netLive(j) {
     : t('未检测到无线网卡');
   netSavedRender(wi.networks || [], wi.ssid || '');
   const ap = j.ap || {}, bt = j.bt || {};
+  netApUp = !!ap.up;
+  const nowBtn = document.getElementById('net-wifi-now-btn');
+  if (nowBtn) nowBtn.textContent = t(netApUp ? '立即切换 (会断开热点)' : '连接无线');
   document.getElementById('net-ap-live').textContent =
     t(ap.mode === 'auto' ? '自动' : (ap.mode === '1' ? '开启' : '关闭')) + ' · ' + (ap.ssid || '--') + ' · ch' + (ap.channel || '-') +
     '(' + (ap.hw_mode || '-') + ') · ' + (ap.up ? 'UP' : 'DOWN') + ' · ' + t('客户端') + ' ' + (ap.clients || 0);
@@ -8525,6 +8547,18 @@ function netLive(j) {
     roll.textContent = t('网络已应用: 90 秒内确认连接, 否则自动回滚');
     roll.style.display = ''; row.style.display = '';
   } else { roll.style.display = 'none'; row.style.display = 'none'; }
+  const usb = j.usb || {};
+  const usbMode = usb.mode === 'ecm' ? 'Linux/macOS (ECM)' : 'Windows (RNDIS)';
+  const usbCur = usb.current === 'ecm' ? 'ECM' : (usb.current === 'rndis' ? 'RNDIS' : '--');
+  let usbLine = t('下次开机: ') + usbMode + t(' · 当前: ') + usbCur;
+  usbLine += usb.present
+    ? (t(' · IP ') + ((usb.ipv4 || []).join(', ') || t('未获取')) + (usb.carrier ? t(' · 电脑已接入') : t(' · 电脑未接入')))
+    : t(' · 未检测到 usb0');
+  if (usb.mode !== usb.current) usbLine += t(' · 重启后切换生效');
+  const usbLive = document.getElementById('net-usb-live');
+  if (usbLive) usbLive.textContent = usbLine;
+  const usbSel = document.getElementById('net-usb-mode');
+  if (usbSel && document.activeElement !== usbSel) usbSel.value = usb.mode || 'rndis';
 }
 async function netLoad() {
   try {
@@ -8576,11 +8610,39 @@ async function netApplyWired() {
   } catch (e) { netErr('应用失败'); }
 }
 async function netApplyWifi() {
+  if (netApUp && !confirm(t('热点正在运行：同一张网卡不能同时做热点和上网，立即切换会断开热点和当前页面。\n\n确定立即切换吗？建议改用下方“保存，重启后自动连接”。'))) return;
   const body = { ssid: document.getElementById('net-ssid').value.trim(), psk: document.getElementById('net-psk').value };
   try {
     const j = await netPost('/api/net/wifi', body);
     if (j.ok) { netErr(''); netLoad(); } else netErr(j.msg || '应用失败');
   } catch (e) { netErr('应用失败'); }
+}
+async function netSaveBootWifi() {
+  const ssid = document.getElementById('net-boot-ssid').value.trim();
+  const psk = document.getElementById('net-boot-psk').value;
+  const msg = document.getElementById('net-boot-msg');
+  if (!ssid) { netErr(t('请填写 WiFi 名称')); return; }
+  try {
+    const j = await netPost('/api/net/wifi/save', { ssid: ssid, psk: psk });
+    if (j.ok) {
+      netErr('');
+      if (msg) { msg.textContent = t('已保存“') + ssid + t('”，重启盒子后会自动连接'); msg.style.display = ''; }
+      netLoad();
+    } else netErr(j.msg || t('保存失败'));
+  } catch (e) { netErr(t('保存失败')); }
+}
+async function netSaveUsbMode() {
+  const sel = document.getElementById('net-usb-mode');
+  const msg = document.getElementById('net-usb-msg');
+  if (!sel) return;
+  try {
+    const j = await netPost('/api/net/usb', { mode: sel.value });
+    if (j.ok) {
+      netErr('');
+      if (msg) { msg.textContent = t(j.msg || '已保存，重启盒子后生效'); msg.style.display = ''; }
+      netLoad();
+    } else netErr(j.msg || t('保存失败'));
+  } catch (e) { netErr(t('保存失败')); }
 }
 async function netForget() {
   try {
@@ -8664,6 +8726,8 @@ async function netScan() {
       b.textContent = a.ssid + ' (' + a.signal + ' dBm, ' + t(a.sec) + ')';
       b.onclick = () => {
         document.getElementById('net-ssid').value = a.ssid;
+        const bs = document.getElementById('net-boot-ssid');
+        if (bs && !bs.value.trim()) bs.value = a.ssid;
         document.getElementById('net-psk').focus();
       };
       box.appendChild(b);
@@ -10662,13 +10726,20 @@ def usb_detach():
             usb_timer = None
         if os.path.ismount(MNT):
             subprocess.run(["sync"], capture_output=True)
-            for _ in range(3):
+            for _ in range(5):
                 r = subprocess.run(["umount", MNT], capture_output=True, text=True)
                 if r.returncode == 0:
                     break
-                time.sleep(2)
+                time.sleep(1)
             else:
-                return False, "卸载失败, 有进程占用 " + MNT
+                # 仍被占用: 此时不能恢复导出(会与占用方双写), 保留挂载与锁,
+                # 5s 后自动重试; 避免看门狗/自动恢复一次失败后车机永久掉盘+归档锁死。
+                if usb_timer:
+                    usb_timer.cancel()
+                usb_timer = threading.Timer(5.0, usb_detach_safe)
+                usb_timer.daemon = True
+                usb_timer.start()
+                return False, "卸载失败, 有进程占用 %s, 5s 后重试" % MNT
         subprocess.run([LOSETUP, "-d", LOOPDEV], capture_output=True)
         _gadget_rebind(True)
         usb_attached = False
@@ -11134,6 +11205,16 @@ def _wifi_apply_store_aps(n, cfg, store):
     return wf
 
 
+def _wifi_store_set_boot_target(d, ssid, psk):
+    """把 ssid 设为唯一开机自动连接目标, 其余网络保留凭据但关闭 auto。"""
+    nets = d.setdefault("networks", {})
+    for s, info in nets.items():
+        if s != ssid:
+            info["auto"] = False
+    nets[ssid] = {"psk": psk, "auto": True}
+    return nets
+
+
 def _wifi_iface():
     try:
         for n in sorted(os.listdir("/sys/class/net")):
@@ -11288,6 +11369,73 @@ def _nm_con_get(con, keys):
         return []
 
 
+USB_GADGET_MODE_FILE = "/etc/usb-gadget-mode.conf"
+USB_GADGET_DIR = "/sys/kernel/config/usb_gadget/sy910"
+
+
+def usb_gadget_mode():
+    """当前保存的 USB 网口模式: rndis(Windows) / ecm(Linux、macOS)。"""
+    try:
+        with open(USB_GADGET_MODE_FILE, encoding="utf-8") as f:
+            for ln in f:
+                s = ln.strip()
+                if s.startswith("USB_NET_MODE="):
+                    m = s.split("=", 1)[1].strip().lower()
+                    if m in ("rndis", "ecm"):
+                        return m
+    except OSError:
+        pass
+    return "rndis"
+
+
+def usb_gadget_current():
+    """正在运行的网口功能, 用于区分“已保存”和“已生效”。"""
+    for m in ("rndis", "ecm"):
+        try:
+            if os.path.islink(os.path.join(USB_GADGET_DIR, "configs/c.1", m + ".usb0")):
+                return m
+        except OSError:
+            pass
+    return ""
+
+
+def usb_gadget_state():
+    mode = usb_gadget_mode()
+    cur = usb_gadget_current()
+    present = os.path.isdir("/sys/class/net/usb0")
+    st = {"mode": mode, "current": cur, "present": present,
+          "iface": "usb0", "server": "10.10.10.2", "lease": "10.10.10.3",
+          "url": "http://10.10.10.2", "ipv4": [], "link": "absent", "carrier": 0}
+    if present:
+        st["ipv4"] = _ipv4_of("usb0")
+        try:
+            with open("/sys/class/net/usb0/operstate") as f:
+                st["link"] = f.read().strip()
+        except OSError:
+            pass
+        try:
+            with open("/sys/class/net/usb0/carrier") as f:
+                st["carrier"] = int((f.read().strip() or "0"))
+        except (OSError, ValueError):
+            pass
+    return st
+
+
+def net_usb_mode_set(mode):
+    mode = (mode or "").strip().lower()
+    if mode not in ("rndis", "ecm"):
+        return False, "参数无效"
+    try:
+        tmp = USB_GADGET_MODE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("USB_NET_MODE=%s\n" % mode)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, USB_GADGET_MODE_FILE)
+    except OSError as ex:
+        return False, "保存 USB 网口模式失败: %s" % ex
+    return True, "已保存，重启盒子后生效"
+
+
 def net_state():
     st = {"ok": True, "roll_pending": _net_roll_timer is not None or _net_roll_read() is not None, "wired": {}, "wifi": {}}
     n = _wired_iface()
@@ -11367,6 +11515,7 @@ def net_state():
                           for k, v in stored.items()]
     st["ap"] = ap_state()
     st["bt"] = bt_state()
+    st["usb"] = usb_gadget_state()
     return st
 
 
@@ -11433,6 +11582,11 @@ def net_wired_apply(mode, ip, prefix, gw, dns):
 def net_wifi_apply(ssid, psk):
     if not ssid or len(ssid) > 32:
         return False, "参数无效"
+    # 热点正在跑时绝不做即时切换: 板载 wlan0 同卡不能 STA+AP 并存,
+    # netplan apply 一触发 NetworkManager 去连 WiFi, 用户正连着热点配网的页面就断了。
+    if AP_LEGACY and _ap_legacy_up():
+        ok, msg = net_wifi_save(ssid, psk)
+        return ok, (("热点运行中，已保存「%s」；重启后盒子会自动连接" % ssid) if ok else msg)
     n = _wifi_iface()
     if not n:
         return False, "未检测到无线网卡"
@@ -11459,6 +11613,70 @@ def net_wifi_apply(ssid, psk):
             nets[ssid] = {"psk": psk, "auto": True}
             _wifi_store_write(d)
     return ok, msg
+
+
+def net_wifi_save(ssid, psk):
+    """只保存 WiFi 凭据, 不立即连接 (热点配网专用)。
+
+    板载 wlan0 同一时间只能做热点或上网; 用户连着盒子热点配网时,
+    立即 netplan apply 会把热点打断且页面失联。这里只把网络写进
+    netplan/网卡配置并标记自动连接, 下次开机由 netplan generator
+    生成 NetworkManager 连接后自动接入。
+    """
+    ssid = (ssid or "").strip()
+    if not ssid or len(ssid) > 32:
+        return False, "参数无效"
+    if psk and not 8 <= len(psk) <= 63:
+        return False, "无线密码需 8-63 位"
+    n = _wifi_iface()
+    if not n:
+        return False, "未检测到无线网卡"
+    # 存了开机要连的 WiFi，就把热点切回“自动”：开机先让 STA 去连，
+    # 连不上 120 秒后才回落到配网热点；否则强制常开的热点会一直占着网卡。
+    if AP_LEGACY:
+        try:
+            c = _ap_legacy_conf()
+            if str(c.get("mode")) != "auto":
+                c["mode"] = "auto"
+                with open(AP_JSON, "w", encoding="utf-8") as f:
+                    json.dump(c, f, ensure_ascii=False, indent=1)
+                    f.write("\n")
+                os.chmod(AP_JSON, 0o600)
+        except OSError:
+            pass
+    store = wifi_store()
+    if not psk:
+        psk = ((store.get("networks") or {}).get(ssid) or {}).get("psk") or ""
+    if not _netplan_available():
+        with _WIFI_STORE_LOCK:
+            d = _wifi_store_read()
+            _wifi_store_set_boot_target(d, ssid, psk)
+            _wifi_store_write(d)
+        try:
+            _wpa_sync(n, d)
+            subprocess.run(["systemctl", "enable", "wpa_supplicant@%s" % n],
+                           capture_output=True, timeout=20)
+        except Exception as ex:
+            return False, "保存 WiFi 配置失败: %s" % ex
+        return True, "已保存，重启后自动连接"
+    cfg = _netplan_cfg()
+    wf = cfg["network"].setdefault("wifis", {}).setdefault(n, {"dhcp4": True, "dhcp6": True})
+    # 热点配网保存的是“下次开机要连的那一个”: 只留新 SSID, 避免旧网络
+    # 同时 autoconnect 时被 NetworkManager 按信号强弱挑走。
+    wf["access-points"] = {ssid: ({"password": psk} if psk else {})}
+    try:
+        tmp = NETPLAN_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, NETPLAN_FILE)
+    except OSError as ex:
+        return False, "保存 netplan 配置失败: %s" % ex
+    with _WIFI_STORE_LOCK:
+        d = _wifi_store_read()
+        _wifi_store_set_boot_target(d, ssid, psk)
+        _wifi_store_write(d)
+    return True, "已保存，重启后自动连接"
 
 
 def net_wifi_forget(ssid=""):
@@ -14435,9 +14653,9 @@ def car_active_for_usb():
     """车机近 CAR_ACTIVE_SEC 有写入且属于行车记录 -> True。
     停车哨兵/手动保存写入不算行车, 允许临时挂载 U 盘管理。
     状态未知/超时读取不到 write-cat 时按行车处理, 宁可多挡。"""
+    car_writing()   # 先刷新车机写入状态供页面显示, 不受行车锁开关影响
     if not drive_lock_on() or not car_host_connected():
         return False
-    car_writing()
     if (time.time() - float(_CAR_WRITE.get("changed") or 0.0)) >= CAR_ACTIVE_SEC:
         return False
     return not sentry_writing_only()
@@ -14474,8 +14692,9 @@ def drive_watch_loop(stop_event=None):
                 elif mt != attached_mtime:
                     attached_mtime = mt
                     # 车机新写入; 停车哨兵/手动保存继续用, 真行车/未判定立刻归还。
+                    # 行车锁关闭时尊重用户选择, 不自动收回挂载(开关语义一致)。
                     recheck = request_sei_recheck(timeout=2.0)
-                    if recheck is None or recheck.get("driving") is not False:
+                    if drive_lock_on() and (recheck is None or recheck.get("driving") is not False):
                         print("drive-watch: 车机新写入, 即时SEI复检=%s, 自动恢复车机导出" %
                               ("未判定" if recheck is None else recheck.get("driving")))
                         usb_detach_safe()
@@ -19038,7 +19257,7 @@ def archive_cleanup(days=None):
 
 
 # 归档调度 (个性化→虚拟硬盘→归档区): 间隔默认10分钟可自定义; 立即归档写触发文件,
-# 由 tesla-live-sync.py 在车机空闲时执行; 状态读它写的 archive-sched.json。
+# 由 tesla-live-sync.py 执行 (SY910 行车/写入中照常归档); 状态读它写的 archive-sched.json。
 ARCHIVE_SCHED_FILE = os.path.join(os.path.dirname(SETTINGS_FILE) or RUNTIME_DIR, "archive-sched.json")
 ARCHIVE_NOW_FLAG = os.path.join(os.path.dirname(SETTINGS_FILE) or RUNTIME_DIR, "archive-now.flag")
 
@@ -23000,9 +23219,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 self._json({"ok": False, "msg": "无法写入触发文件"})
                 return
-            cw = car_active_for_background()
-            self._json({"ok": True, "queued": cw,
-                        "msg": "车机近 3 分钟有写入, 停止写入后自动归档" if cw else "已触发立即归档"})
+            self._json({"ok": True, "queued": False, "msg": "已触发立即归档"})
             return
         if path == "/api/archive_cleanup":
             try:
@@ -23615,7 +23832,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "msg": "请求体过大"}, 413)
                 return
             ok, msg = net_wifi_apply(body.get("ssid", ""), body.get("psk", ""))
-            self._json({"ok": ok, "msg": "无线连接已应用" if ok else msg}, 200 if ok else 400)
+            if ok and msg in ("", "ok"):
+                msg = "无线连接已应用"
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
+        elif path == "/api/net/wifi/save":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                self._json({"ok": False, "msg": "请求体过大"}, 413)
+                return
+            ok, msg = net_wifi_save(body.get("ssid", ""), body.get("psk", ""))
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
         elif path == "/api/net/wifi/scan":
             ok, msg, aps = net_wifi_scan()
             self._json({"ok": ok, "msg": msg, "aps": aps})
@@ -23631,6 +23857,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ok, msg = net_wifi_auto(str(body.get("ssid", "")), bool(body.get("auto")))
             self._json({"ok": ok, "msg": msg if not ok else "ok"})
+        elif path == "/api/net/usb":
+            body = self._read_json()
+            if body == "TOOBIG" or not isinstance(body, dict):
+                self._json({"ok": False, "msg": "请求体过大"}, 413)
+                return
+            ok, msg = net_usb_mode_set(body.get("mode", ""))
+            self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
         elif path == "/api/net/confirm":
             ok = net_confirm()
             self._json({"ok": True, "msg": "已确认连接, 回滚取消" if ok else "无待确认变更"})

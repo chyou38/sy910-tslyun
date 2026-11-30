@@ -1,22 +1,22 @@
 {
-  "version": "3.2.75",
+  "version": "3.2.80",
   "date": "2026-11-30",
   "notes": [
-    "网络设置蓝牙新增“连接网络/断开网络”：SY910 作为 PANU 连接手机个人热点，Android 与 iPhone 均可使用手机蓝牙共享",
-    "配对设备一键连网，状态显示 bnep 网卡与 IP；移除设备同时清理连接配置",
-    "六路播放进度条按真实 30 秒段长计算，拖动不再回跳第 1 秒",
-    "六路原生固定 360p 硬解预缓冲与播放合体，短片不再切 720p/4K 大档",
-    "删除风扇设置页签、JS 与 GET/POST /api/fan 接口"
+    "网络设置新增 USB 直连电脑：盒子 10.10.10.2，电脑 DHCP 10.10.10.3，浏览器 http://10.10.10.2 进面板",
+    "USB 网口支持 RNDIS（Windows 免驱）/ ECM（Linux、macOS 免驱）切换，保存后重启生效；RNDIS 已排到复合设备第一个功能，修复 Windows Code 10",
+    "保留 ECM 回退开关，车机虚拟 U 盘功能不受影响；切换 USB 模式会短暂重建复合设备",
+    "热点配网新增「开机自动连接」：在盒子热点下填 WiFi 名称/密码只保存不立即切换，重启后自动连接",
+    "热点运行中点“连接无线”会被拦下并改为只保存；保存的开机 WiFi 设为唯一开机自动连接目标"
   ],
   "sha256": {
-    "sentry-viewer.py": "49dbeba22679984e6f9a979aae864e2e6ed6421a89aba7a5ea6c3a06929ea846",
+    "sentry-viewer.py": "87b8cb13907cc55c2eeeb01a87d6cca9b809b19a04f9e0065d53c7579209f503",
     "scripts/tesla-gadget.sh": "e297115b1fb2aa266e3d7b4c2441bc8ae3c3728ae27870eb8f9170312032cb56",
     "scripts/tesla-sync.sh": "5eb6149021828b611da2fbc5ca845910e644b117c6217a66b9f1bd56ada7a4ce",
     "scripts/usb-selfheal.sh": "8d7e643f01256bffa72fb5da429eb56d2923879302893c66c303ffa5d6fe7942",
     "scripts/tesla-img.sh": "b3f949f47eb4f47a6997311e0f3d87603a3b2f149e329798006ec7165762f047",
     "scripts/tsf-check.sh": "9068ca9ab74103a7f5f5e3f0dae9945243911cef7bb4200da9d3d744372f87c4",
     "scripts/tsf-ap-sy910.sh": "21bb46c39d89628d64bc23a4d15e4c3392a257911c95e21d2b121ebca10044bc",
-    "tesla-live-sync.py": "d75f72c3315368099953715dcddcc4b371719a735bd11d7cd1e80ecf322b8c91"
+    "tesla-live-sync.py": "d82e5ea36568f1b4887be78eb183ffaacea110892386dc335ee20417a0d832d8"
   },
-  "sig": "WyffN9tvIn/6y2rv+CSaW+2L8ksm44cEuxCE148eW31PSYoff6g+zGiDVDVC5Gax/qR8wlIwEogEK0F5tXVlBg=="
+  "sig": "F5iphQTvpEKYh2ciDJb/WmiRwkzXSTqhB2watjSFnS96L5/0g5+6/n+gVACuydIk7Rg70nhKX5E3Li10p0SACQ=="
 }

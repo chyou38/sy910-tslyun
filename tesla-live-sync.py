@@ -20,7 +20,7 @@ exFAT 目录项里 DataLength 在文件关闭时才落最终值, 因此必须:
 ----
   tesla-live-sync.py --dump            打印镜像内 TeslaCam 目录树 (调试)
   tesla-live-sync.py --once            扫一轮就退出
-  tesla-live-sync.py                   定时归档 (默认 10 分钟, 网页可自定义; 车机写入时顺延)
+  tesla-live-sync.py                   定时归档 (默认 10 分钟, 网页可自定义; SY910 行车/写入中照常归档)
 """
 import argparse
 import datetime
@@ -65,7 +65,7 @@ SEI_PROBE_BYTES = int(os.environ.get("TSF_SEI_PROBE_BYTES", str(512 * 1024)))  #
 SEI_MIN_BYTES = int(os.environ.get("TSF_SEI_MIN_BYTES", str(512 * 1024)))      # 不足这个大小先不判定, 保护优先
 SENTRY_AUTO_SEC = float(os.environ.get("TSF_SENTRY_AUTO_SEC", "60"))       # 停车哨兵写入期间, 自动归档最新哨兵事件的检查间隔
 # 归档调度 (2026-11-26): 不再实时搬运, 默认每 10 分钟归档一次, 间隔在网页
-# 「个性化 → 虚拟硬盘 → 归档区」自定义; 「立即归档」写触发文件, 车机空闲后马上执行。
+# 「个性化 → 虚拟硬盘 → 归档区」自定义; 「立即归档」写触发文件马上执行 (SY910 行车/写入中照常归档)。
 TSF_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
 SETTINGS_FILE = os.environ.get("TSF_SETTINGS", os.path.join(TSF_DIR, "settings.json"))
 ARCHIVE_SCHED_FILE = os.path.join(TSF_DIR, "archive-sched.json")
@@ -413,14 +413,12 @@ def touch_write_cat():
 
 def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
     """把镜像里的文件写到归档区, 返回写入字节数。
-    hold=True: 车机写入期间暂停搬运(车机第一优先), 车机空闲再续。
-    hold=False: 哨兵/手动保存走优先通道, 车机在写也只做小让步, 不整段停。
+    SY910: 行车/车机写入中照常搬运, 每 MB 小让步 0.15s 给车机让 I/O, 不整段停。
+    hold 参数保留兼容旧调用, 不再触发整段暂停。
     allow_active=True: 仅给已确认停车哨兵的最新事件用, 不适用于 RecentClips/行车。"""
     if allow_active:
         if not sentry_sync_allowed():
             raise RuntimeError("停车哨兵状态未确认, 暂停搬运")
-    elif not sync_allowed():
-        raise RuntimeError("车机活动/未静止, 暂停搬运")
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     tmp = dest_path + ".part"
     written = 0
@@ -434,14 +432,8 @@ def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
                 if allow_active:
                     if not sentry_sync_allowed():
                         raise RuntimeError("停车哨兵状态未确认, 暂停搬运")
-                elif not sync_allowed():
-                    raise RuntimeError("车机活动/未静止, 暂停搬运")
-                if hold:
-                    # 车机正在写盘 -> 暂停搬运直到车机空闲 (车机写入第一优先)
-                    while _car_writing():
-                        time.sleep(1.0)
-                elif _car_writing():
-                    # 哨兵优先通道: 只让一小步, 不把整轮归档挂起
+                # SY910: 车机在写也只让一小步, 不把整轮归档挂起
+                if _car_writing():
                     time.sleep(0.15)
                 if not hold:
                     touch_write_cat()
@@ -743,6 +735,13 @@ def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None,
             new_pending[key] = sig
     if progress:
         progress(done, total, done_bytes, total_bytes, True)
+    # 签名基线只保留本轮仍存在的片段, 防止 __cmp__ 随历史归档单调膨胀、每轮全量重写。
+    curkeys = {"%s/%s/%s" % (cat, ev, name) for (cat, ev, name) in cur}
+    if cats:
+        state["__cmp__"] = {k: v for k, v in cmp_cache.items()
+                            if k.split("/")[0] not in cats or k in curkeys}
+    else:
+        state["__cmp__"] = {k: v for k, v in cmp_cache.items() if k in curkeys}
     state[pending_key] = new_pending
     save_state(state)
     return copied, bytes_
@@ -963,6 +962,11 @@ def probe_loop(stop_event=None):
                     PROBE_URGENT.clear()
                 now = time.time()
                 if force_sei or now - last_sei >= SEI_PROBE_SEC:
+                    # 读镜像前拿共享锁: 网页 rw 挂载管理期间不读, 避免读到写入中的不一致数据。
+                    plk = usb_shared_lock()
+                    if plk is None:
+                        time.sleep(1)
+                        continue
                     y = None
                     try:
                         y = ExFat(IMG)
@@ -976,6 +980,7 @@ def probe_loop(stop_event=None):
                                 y.close()
                             except Exception:
                                 pass
+                        usb_unlock(plk)
                     if force_sei:
                         log("SEI即时复检: %s" % ("行车" if drv is True else ("停车哨兵" if drv is False else "未判定")))
                     if drv != sei_drv:
@@ -987,40 +992,45 @@ def probe_loop(stop_event=None):
                 publish_recent_only(age < 12, sei_drv, last_sei)
                 time.sleep(1)
                 continue
-            if x is None or st.st_ino != x.fd_ino:
-                if x is not None:
-                    try:
-                        x.close()
-                    except Exception:
-                        pass
-                x = ExFat(IMG)
-            sig = probe_sig(x)
-            recent = False
-            if last_sig is None:
-                # 基线不补推历史; 但如果是网页请求的即时复检, 必须这一次就给出结论。
-                if force_sei:
-                    drv = probe_driving(x, force=True)
-                    sei_drv = drv
-                    last_sei = time.time()
+            plk = usb_shared_lock()
+            if plk is None:
+                time.sleep(1)
+                continue
+            try:
+                if x is None or st.st_ino != x.fd_ino:
+                    if x is not None:
+                        try:
+                            x.close()
+                        except Exception:
+                            pass
+                    x = ExFat(IMG)
+                sig = probe_sig(x)
+                recent = False
+                if last_sig is None:
+                    # 基线不补推历史; 但如果是网页请求的即时复检, 必须这一次就给出结论。
+                    if force_sei:
+                        drv = probe_driving(x, force=True)
+                        sei_drv = drv
+                        last_sei = time.time()
+                    else:
+                        drv = None
+                    publish_write_cat(sig, None, drv, False, sei_ts=last_sei)
+                    last_sig = sig
                 else:
-                    drv = None
-                publish_write_cat(sig, None, drv, False, sei_ts=last_sei)
-                last_sig = sig
-            else:
-                drv = probe_driving(x, force=force_sei)
-                if force_sei:
-                    log("SEI即时复检: %s" % ("行车" if drv is True else ("停车哨兵" if drv is False else "未判定")))
-                    sei_drv = drv
-                    last_sei = time.time()
-                    if drv is True:
-                        PROBE_URGENT.clear()
-                publish_write_cat(sig, last_sig, drv, recent, sei_ts=last_sei)
-                if not sync_allowed():
-                    PROBE_URGENT.clear()
-                elif _cat_changed(sig, last_sig, "SentryClips"):
-                    # 哨兵单独走自动优先通道; SavedClips 与 RecentClips 一起走常规归档。
-                    PROBE_URGENT.set()
-                last_sig = sig
+                    drv = probe_driving(x, force=force_sei)
+                    if force_sei:
+                        log("SEI即时复检: %s" % ("行车" if drv is True else ("停车哨兵" if drv is False else "未判定")))
+                        sei_drv = drv
+                        last_sei = time.time()
+                        if drv is True:
+                            PROBE_URGENT.clear()
+                    publish_write_cat(sig, last_sig, drv, recent, sei_ts=last_sei)
+                    if _cat_changed(sig, last_sig, "SentryClips"):
+                        # 哨兵单独走自动优先通道; SavedClips 与 RecentClips 一起走常规归档。
+                        PROBE_URGENT.set()
+                    last_sig = sig
+            finally:
+                usb_unlock(plk)
         except Exception as e:
             log("状态探测失败: %s" % e)
         time.sleep(1)
@@ -1043,15 +1053,6 @@ def car_busy():
         _CAR_WRITE["mtime"] = mt
         _CAR_WRITE["changed"] = now
     return (now - _CAR_WRITE["changed"]) < CAR_WRITE_HOLD
-
-
-def _drive_lock_enabled():
-    """网页「行车锁」开关; 读不到时按开启处理。"""
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            return bool(json.load(f).get("drive_lock", True))
-    except (OSError, ValueError, TypeError):
-        return True
 
 
 def car_state_text():
@@ -1081,20 +1082,6 @@ def _write_cat_state():
 def car_idle_seconds():
     car_busy()  # 刷新 _CAR_WRITE.changed
     return max(0.0, time.time() - float(_CAR_WRITE["changed"]))
-
-
-def sync_allowed():
-    """只有确认停车且连续 SENTRY_IDLE_MIN 分钟没有任何车机写入才允许搬运。
-    行车中、RecentClips 还在写、状态未知或刚写过盘, 一律不读不搬。"""
-    state = _write_cat_state()
-    if state is not None:
-        if bool(state.get("driving")):
-            return False
-        if bool(state.get("recent")):
-            return False
-    if car_busy():
-        return False
-    return car_idle_seconds() >= SENTRY_IDLE_MIN * 60
 
 
 def sentry_sync_allowed():
@@ -1170,7 +1157,7 @@ def main():
             return 0
         log("在线同步启动: %s (簇 %dB, %d 簇)" % (IMG, exfat.cluster_size, exfat.cluster_count))
     else:
-        log("在线同步服务启动: 车机连续静止 %g 分钟前不打开镜像" % SENTRY_IDLE_MIN)
+        log("在线同步服务启动: SY910 行车/写入中照常归档 (只读搬运, 每 MB 小让步)")
     state = load_state()
     if args.once:
         # --once 必须与常驻服务走同一套约束: 先看挂载点(网页管理中/归档占用时 /archive
@@ -1185,9 +1172,6 @@ def main():
             exfat.close()
             return 0
         try:
-            if not sync_allowed():
-                log("单轮跳过: 车机未静止 (%s, 第一优先), 停车后再跑" % car_state_text())
-                return 0
             n, b = do_sync(exfat, state, cats=("RecentClips", "SavedClips"))
             log("单轮完成: %d 个新片段, %.1f MB" % (n, b / 1048576))
             return 0
@@ -1196,7 +1180,7 @@ def main():
             exfat.close()
 
     # 定时归档调度: 每 5s 醒一次, 到点(间隔可在网页自定义, 默认10分钟)或收到
-    # 「立即归档」触发文件才搬; 车机正在写盘 / 网页管理U盘 / 持锁冲突一律顺延。
+    # 「立即归档」触发文件才搬; SY910 行车/写入中照常归档, 仅挂载占用/持锁冲突跳过。
     last_run = 0.0
     try:
         with open(ARCHIVE_SCHED_FILE, encoding="utf-8") as f:
@@ -1244,56 +1228,50 @@ def main():
             PROBE_URGENT.set()
             last_sentry_auto = now
         if PROBE_URGENT.is_set():
-            # 行车/车机未静止: 连哨兵优先同步也一律不做; 停车哨兵走 allow_active 小步让路。
+            # 行车/车机未静止: 哨兵优先通道不做; 清标记并落到常规归档, 不空转跳过本轮。
             if not sentry_sync_allowed():
+                PROBE_URGENT.clear()
                 now2 = time.time()
                 if now2 - last_car_log >= 60:
                     log("哨兵优先同步顺延: 未确认停车 (%s)" % car_state_text())
                     last_car_log = now2
-                time.sleep(2)
-                continue
-            if exfat is None:
+            else:
+                if exfat is None:
+                    try:
+                        exfat = ExFat(IMG)
+                    except Exception as e:
+                        log("镜像打开失败: %s" % e)
+                        time.sleep(15)
+                        continue
+                PROBE_URGENT.clear()
+                lk = usb_shared_lock()
+                if lk is None:
+                    continue                    # U 盘正被占用, 下一轮再试
                 try:
-                    exfat = ExFat(IMG)
+                    n, b = do_sync(exfat, state, cats=("SentryClips",),
+                                   hold=False, newest_events=1, allow_active=True)
+                    if n:
+                        log("哨兵优先同步: %d 个片段, %.1f MB" % (n, b / 1048576))
+                        write_sched(last_run, False, copied=n,
+                                    msg="哨兵优先同步 %d 个片段" % n)
+                    else:
+                        # 第一轮只记 pending(等连续两轮签名一致), 若本轮没搬成,
+                        # 下一轮立刻再确认一次, 别等到定时归档。
+                        pend = state.get("__pending__", {})
+                        if any(k.startswith("SentryClips/") for k in pend):
+                            # 只重试 SentryClips; 不能因为 SavedClips 有 pending 就让哨兵通道空转。
+                            PROBE_URGENT.set()
                 except Exception as e:
-                    log("镜像打开失败: %s" % e)
-                    time.sleep(15)
-                    continue
-            PROBE_URGENT.clear()
-            lk = usb_shared_lock()
-            if lk is None:
-                continue                    # U 盘正被占用, 下一轮再试
-            try:
-                n, b = do_sync(exfat, state, cats=("SentryClips",),
-                               hold=False, newest_events=1, allow_active=True)
-                if n:
-                    log("哨兵优先同步: %d 个片段, %.1f MB" % (n, b / 1048576))
-                    write_sched(last_run, False, copied=n,
-                                msg="哨兵优先同步 %d 个片段" % n)
-                else:
-                    # 第一轮只记 pending(等连续两轮签名一致), 若本轮没搬成,
-                    # 下一轮立刻再确认一次, 别等到定时归档。
-                    pend = state.get("__pending__", {})
-                    if any(k.startswith("SentryClips/") for k in pend):
-                        # 只重试 SentryClips; 不能因为 SavedClips 有 pending 就让哨兵通道空转。
-                        PROBE_URGENT.set()
-            except Exception as e:
-                log("哨兵优先同步失败: %s" % e)
-            finally:
-                usb_unlock(lk)
-            continue
+                    log("哨兵优先同步失败: %s" % e)
+                finally:
+                    usb_unlock(lk)
+                continue
         trig = os.path.exists(ARCHIVE_NOW_FLAG)
         iv = archive_interval_min() * 60
         due = (time.time() - last_run) >= iv
         if not (trig or due):
             continue
-        if not sync_allowed():
-            now = time.time()
-            if now - last_car_log >= 60:
-                log("车机未静止 (%s), 归档顺延 (给 OTG 让路)" % car_state_text())
-                last_car_log = now
-            write_sched(last_run, False, msg="车机未静止 (%s), 归档暂停" % car_state_text())
-            continue
+        # SY910: 行车/车机写入中照常归档, 不再顺延; 仅挂载占用/持锁冲突时跳过本轮。
         if os.path.ismount(MNT):
             continue
         lk = usb_shared_lock()
