@@ -10,15 +10,15 @@
 
 [中文](README.md) | **English**
 
-**V3.2.65** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for Radxa ROCK 3A (RK3568) only.
+**V3.2.75** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for SY910 (RK3528) only.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.7+](https://img.shields.io/badge/python-3.7%2B-3776AB.svg)](https://www.python.org/)
 [![Zero third-party deps](https://img.shields.io/badge/deps-zero-brightgreen.svg)](#features)
 
-Plug a Radxa ROCK 3A (RK3568, 2GB) into the glovebox USB port instead of the factory USB drive: the car keeps recording as usual, and you open a web page over the box's Wi-Fi or a remote connection to review 4 / 6 synchronized camera angles, read the SEI telemetry embedded in the video bitstream frame by frame (gear / speed / accelerator / brake / steering angle / turn signals / Autopilot / GPS), and export clips with a driving-info watermark burned in.
+Connect an SY910 (RK3528, 2GB) into the car USB chain in place of the factory USB drive: the car keeps recording as usual, and you open a web page over the box's Wi-Fi or a remote connection to review 4 / 6 synchronized camera angles, read the SEI telemetry embedded in the video bitstream frame by frame (gear / speed / accelerator / brake / steering angle / turn signals / Autopilot / GPS), and export clips with a driving-info watermark burned in.
 
-This repository is maintained for exactly one hardware/OS combination: **Radxa official Debian 12 bookworm BSP / kernel 6.1.84-15-rk2410-nocsf / Intel AX200 Wi-Fi card**. The legacy Armbian mainline build (Debian 13 / 6.18.x) remains supported in code, but new deployments and measurements use the BSP. Other boards, routers or NAS devices are not adapted; they will not install or will lack features, and are out of scope.
+This repository is maintained for **SY910 (RK3528) only**: Armbian trixie / Debian 13.7, kernel `6.12.81-rk35xx-ophub`, onboard `unisoc_wifi` (no AP+STA coexistence). ROCK3A, F50 and other hardware are out of scope here; use their own repositories.
 
 ---
 
@@ -51,6 +51,16 @@ Composite quality follows the current setting; original / 1080p are composited a
 The single “front” view is normal. When you tap “6-camera / 4-camera panorama”, every cell starts at **480p** (single-camera still follows your quality), staggered by 500 ms. Any cell without metadata after 8 seconds is re-mounted once; if the user did not press pause, playback resumes automatically when data arrives. The goal is to get all 4 / 6 cells showing a picture, not just one or two.
 
 ---
+
+## Update channels (stable / beta)
+
+This repository serves **SY910 (RK3528) only** and is fully isolated from the ROCK3A repository `rock3a-tslyun`.
+
+- **Stable `main`**: only verified releases; day-to-day updates are not pushed here directly.
+- **Beta `beta`**: new features land here first; updates arrive earlier and may contain bugs, with one-click rollback available.
+- **SY910 default channel: `beta` (test)**, auto-update on by default; deferred while the car is writing the USB drive, live-sync is moving recordings, a network rollback is unconfirmed, or playback / composition is running.
+- **Release flow**: push to `beta` first for validation, then merge into `main` once confirmed; the two branches are independent and never overwrite each other.
+- **ROCK3A is unaffected**: it keeps its own repository and `beta` channel; nothing published here enters its update source.
 
 ## Features
 
@@ -123,7 +133,7 @@ The single “front” view is normal. When you tap “6-camera / 4-camera panor
 
 - Completed 12 security / runtime audit fixes: signed OTA manifest plus SHA-256 for every published file, unified `--dir` state paths, export/share job-id traversal protection, login `next` injection guard, persisted network rollback, ghost-cluster reclaim journal, pre-body upload caps, Feishu token binding and a bounded login-failure table.
 - Auto-update now waits for the car to stop writing the USB drive, live-sync to stop moving recordings, no unconfirmed network rollback and no active playback / composition job; the viewer and live service are not restarted during those windows.
-- OTA supports stable `main` / beta `beta` channels. Both are currently v3.2.50; the update page shows the installed manifest notes and no longer presents a stale mirror version as “latest”.
+- OTA supports stable `main` / beta `beta` channels. The branches are independent: push to `beta` first, merge into `main` after validation.
 - The box is deployed at v3.2.50 with 78 automated tests passing; the previous build is kept for one-click rollback.
 
 ---

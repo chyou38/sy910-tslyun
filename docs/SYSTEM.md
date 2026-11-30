@@ -146,11 +146,13 @@ ap0 (192.168.50.1/24, hostapd + dnsmasq, NAT 到当前默认出口)
 
 ## 7. OTA 更新源
 
-`OTA_REPO` 默认 `chyou38/rock3a-tslyun`（公开仓库），可用环境变量 `TSF_OTA_REPO` 覆盖。
+`OTA_REPO` 默认 `chyou38/sy910-tslyun`（公开仓库，SY910 专用），可用环境变量 `TSF_OTA_REPO` 覆盖。
 
 > 仓库已公开：盒子和其他安装者可直接匿名拉取 `version.json` 与 `sentry-viewer.py`，不需要令牌或部署密钥。
 
 更新渠道（v3.2.18+）：页面「个性化 → 设置 → 更新 → 更新渠道」可在**稳定版 `main`** 与**测试版 `beta`** 之间切换；清单、镜像源与缓存按渠道分流，互不串用。
+
+SY910 默认通道为 **`beta`（测试版）**，自动更新默认开启；新功能先推 `beta` 验证，稳定后再合入 `main`。本仓库与 ROCK3A 的 `rock3a-tslyun` 完全隔离，ROCK3A 不受影响。
 
 ### 发版说明书写规范
 
