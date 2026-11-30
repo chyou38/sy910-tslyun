@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.87"
+APP_VERSION = "3.2.88"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2914,6 +2914,8 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <div class="storbar"><i id="pwcachbar"></i></div>
       <div class="storrow"><span class="storlab">归档区占用</span><span class="storval" id="pwarc">读取中…</span></div>
       <div class="storbar"><i id="pwarcbar"></i></div>
+      <div class="storrow"><span class="storlab">fMP4 缓存（1G 额度）</span><span class="storval" id="pwfm4">读取中…</span></div>
+      <div class="storbar"><i id="pwfm4bar"></i></div>
       <div class="storrow"><span class="storlab">视频预缓冲 <span id="pwprev-arrow" onclick="togglePwPrev()" style="cursor:pointer;font-size:11px;color:var(--muted2)">▸</span></span><span class="storval" id="pwprev">读取中…</span></div>
       <div class="storbar"><i id="pwprevbar"></i></div>
       <div id="pwprev-detail" style="display:none;margin:3px 0 7px"></div>
@@ -6209,10 +6211,12 @@ async function pollPrewarm() {
     const tp = d.thumb_total ? Math.min(100, Math.round(d.thumb_done * 100 / d.thumb_total)) : 0;
     const sp = d.sys_total ? Math.min(100, Math.round(d.sys_used * 100 / d.sys_total)) : 0;
     const cp = d.cache_limit ? Math.min(100, Math.round(d.cache_used * 100 / d.cache_limit)) : 0;
+    const fp = d.comp_limit ? Math.min(100, Math.round((d.comp_used || 0) * 100 / d.comp_limit)) : 0;
     const pv = document.getElementById('pwprev'), pb = document.getElementById('pwprevbar');
     const tv = document.getElementById('pwthumb'), tb = document.getElementById('pwthumbbar');
     const sv = document.getElementById('pwsys'), sb = document.getElementById('pwsysbar');
     const cv = document.getElementById('pwcach'), cb = document.getElementById('pwcachbar');
+    const fv = document.getElementById('pwfm4'), fb2 = document.getElementById('pwfm4bar');
     if (pv) pv.textContent = d.preview_done + ' / ' + d.preview_total + ' · ' + pp + '%';
     if (pb) pb.style.width = pp + '%';
     const pbd = document.getElementById('pwprev-detail');
@@ -6240,6 +6244,8 @@ async function pollPrewarm() {
     if (sb) { sb.style.width = sp + '%'; sb.style.background = storColor(sp); }
     if (cv) cv.textContent = fsz(d.cache_used) + ' / ' + fsz(d.cache_limit) + ' · ' + cp + '%';
     if (cb) { cb.style.width = cp + '%'; cb.style.background = storColor(cp); }
+    if (fv) fv.textContent = fsz(d.comp_used || 0) + ' / ' + fsz(d.comp_limit || 0) + ' · ' + fp + '%';
+    if (fb2) { fb2.style.width = fp + '%'; fb2.style.background = storColor(fp); }
   } catch (e) {}
 }
 setInterval(pollPrewarm, 5000);
@@ -21143,8 +21149,13 @@ COMPOSITE_LOCK = threading.Lock()
 COMPOSITE_STATE = {"proc": None, "started": 0.0}
 # 合成结果缓存在 eMMC (不碰车机写的那块 U 盘): 同一片段/同一画质第二次看直接给文件,
 # 省掉 6 路解码+合成, 首帧从 ~2.5s 降到几十毫秒, 也能正常拖动进度。
-COMP_CACHE_DIR = os.path.join(RUNTIME_DIR, ".compcache")
-COMP_CACHE_MAX = 60 * 1024 * 1024     # 只留最近几段, 超了删最旧的
+# fMP4 合成缓存: 落在归档区数据盘(cache/fmp4-cache), 不占系统 eMMC;
+# 归档盘没挂上时回退安装目录, 保证合成功能不因存储故障失效。
+_COMP_BASE = os.path.dirname(ARCHIVE.rstrip("/"))          # 归档数据盘根 (tsf-data)
+COMP_CACHE_DIR = os.environ.get("TSF_COMP_CACHE") or os.path.join(_COMP_BASE, "cache", "fmp4-cache")
+if not (os.path.isdir(_COMP_BASE) and os.access(_COMP_BASE, os.W_OK)):
+    COMP_CACHE_DIR = os.path.join(RUNTIME_DIR, ".compcache")
+COMP_CACHE_MAX = 1024 * 1024 * 1024   # fMP4 缓存额度 1G, 按 LRU 只留最近几段
 
 
 def _comp_cache_key(paths, qv):
@@ -21157,6 +21168,22 @@ def _comp_cache_key(paths, qv):
             h.update(fp.encode())
     h.update(("|%s|%d" % (qv, len(paths))).encode())
     return h.hexdigest()[:24]
+
+
+def _compcache_used():
+    """fMP4 合成缓存已占用字节 (只算成品 .mp4; 进行中的 .part 不计入)。"""
+    try:
+        total = 0
+        for fn in os.listdir(COMP_CACHE_DIR):
+            if not fn.endswith(".mp4"):
+                continue
+            try:
+                total += os.path.getsize(os.path.join(COMP_CACHE_DIR, fn))
+            except OSError:
+                pass
+        return total
+    except OSError:
+        return 0
 
 
 def _comp_cache_cleanup():
@@ -22541,6 +22568,7 @@ class Handler(BaseHTTPRequestHandler):
                         "thumb_limit": THUMB_QUOTA,
                         "sys_used": sys_used, "sys_total": sys_total,
                         "cache_used": _prebuf_used(), "cache_limit": _PREVIEW_CACHE_LIMIT,
+                        "comp_used": _compcache_used(), "comp_limit": COMP_CACHE_MAX,
                         "qs": PREWARM_QS})
         elif path == "/api/speedtest":
             # 真实测速用: 返回指定大小的随机字节, 禁用缓存
