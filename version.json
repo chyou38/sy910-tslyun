@@ -1,14 +1,15 @@
 {
-  "version": "3.2.81",
+  "version": "3.2.82",
   "date": "2026-11-30",
   "notes": [
+    "SY910 安装补齐：tesla-gadget 依赖板级 usbgadget.service，新增 tesla-gadget-image.path（镜像出现即导出），安装器可完整复现出厂部署",
     "SY910 全量收编：盘直通找盘(tsf-find-disk/tsf-mount/tsf-hotplug)、热点(tsf-hotspot)、缓存刷新、AIC 网卡初始化、电源键、设置面板(tsf-config/ap-portal)、gadget 守护、live 启动壳等 16 个组件进仓库",
     "install.sh 按机型分派：ROCK 3A / SY910 各一套文件与服务清单，SY910 不再依赖 ROCK 3A 通用脚本",
     "OTA 配套脚本改为按机型下发：SY910 设备升级时同步更新其 16 个配套脚本，ROCK 3A 仍走原清单",
     "SY910 变体脚本以 -sy910 后缀入库（tesla-gadget/tesla-img/tsf-check/tsf-ap），设备端文件名保持不变"
   ],
   "sha256": {
-    "sentry-viewer.py": "05ca6caf512fa2c32938a109b02ab0922b2528da3136478415029c7ec19b9fed",
+    "sentry-viewer.py": "13cdba4835160328efd31a74c9ef221ebcce102c927ab707b8caff6712fee812",
     "scripts/tesla-sync.sh": "5eb6149021828b611da2fbc5ca845910e644b117c6217a66b9f1bd56ada7a4ce",
     "scripts/usb-selfheal.sh": "8d7e643f01256bffa72fb5da429eb56d2923879302893c66c303ffa5d6fe7942",
     "tesla-live-sync.py": "d82e5ea36568f1b4887be78eb183ffaacea110892386dc335ee20417a0d832d8",
@@ -29,5 +30,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "sCftobjttaFviuQm6LvpsU5RObTaMQ9b/ZGuvwycY0VOHt/3jWwRv5hhCTv3ryzz9fVDsJIcy8/tLsm3Ds7qBg=="
+  "sig": "QN77ZBFTeuZtc+v3eM9WG+lmpaAFUzcQtcIby5kFBLJCRcKc/txHwnyp/P08me2VwOLsSi06WBUMFDSckyQIDQ=="
 }

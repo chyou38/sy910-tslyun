@@ -1,0 +1,9 @@
+[Unit]
+Description=Export virtual USB drive when the car image appears
+After=local-fs.target
+[Path]
+# SY910 出厂路径: 车机盘镜像放在数据盘, 出现即拉起 tesla-gadget 导出
+PathExists=/mnt/tsf-storage/tsf-data/teslacam.img
+Unit=tesla-gadget.service
+[Install]
+WantedBy=multi-user.target

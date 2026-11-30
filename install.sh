@@ -359,10 +359,19 @@ fi
 # ---------------- 4. 服务 ----------------
 [ -d /etc/systemd/system ] || die "本脚本仅支持 systemd (Debian 12/13、Armbian); 其他 init 系统未适配"
 say "安装 systemd 服务 ..."
+if [ "$PLATFORM" = "sy910" ]; then
+# SY910 的 USB 复合设备 (acm+usbnet) 由板级 usbgadget.service 建立, 虚拟盘必须排在它之后
+GADGET_UNIT_AFTER="local-fs.target usbgadget.service"
+GADGET_UNIT_WANTS="Wants=usbgadget.service"
+else
+GADGET_UNIT_AFTER="local-fs.target"
+GADGET_UNIT_WANTS=""
+fi
 cat > /etc/systemd/system/tesla-gadget.service <<EOF
 [Unit]
 Description=TSL Sentry virtual USB drive
-After=local-fs.target
+After=$GADGET_UNIT_AFTER
+$GADGET_UNIT_WANTS
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -437,6 +446,17 @@ if [ "$PLATFORM" = "sy910" ]; then
              tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service; do
         sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
     done
+    # 镜像出现在数据盘时自动启动导出 (出厂部署即如此), 路径跟随本次安装的 TSF_IMG
+    cat > /etc/systemd/system/tesla-gadget-image.path <<PATHEOF
+[Unit]
+Description=Export virtual USB drive when the car image appears
+After=local-fs.target
+[Path]
+PathExists=$IMG
+Unit=tesla-gadget.service
+[Install]
+WantedBy=multi-user.target
+PATHEOF
 else
     for u in tsf-hotspot.service tsf-ap-policy.service tsf-ap-policy.timer pwm-fan-control.service; do
         sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
@@ -481,7 +501,8 @@ cp "$SRC_DIR/systemd/teslabox-usb-irq.service" /etc/systemd/system/teslabox-usb-
 fi
 systemctl daemon-reload
 if [ "$PLATFORM" = "sy910" ]; then
-    systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-watch.service \
+    systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
+        tesla-gadget-watch.service \
         tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
         tsf-powerkey.service tsf-settings.service tsf-sysd.service >/dev/null 2>&1
     # 出厂部署里这几项是不自启的, 保持一致 (盘挂载/热插拔由 gadget-watch 与按需触发)
