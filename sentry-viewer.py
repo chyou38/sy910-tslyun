@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.90"
+APP_VERSION = "3.2.93"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2914,7 +2914,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <div class="storbar"><i id="pwcachbar"></i></div>
       <div class="storrow"><span class="storlab">归档区占用</span><span class="storval" id="pwarc">读取中…</span></div>
       <div class="storbar"><i id="pwarcbar"></i></div>
-      <div class="storrow"><span class="storlab">fMP4 缓存（8G 额度·保留一天）</span><span class="storval" id="pwfm4">读取中…</span></div>
+      <div class="storrow"><span class="storlab">fMP4 缓存（事件 6G · 浏览 2G）</span><span class="storval" id="pwfm4">读取中…</span></div>
       <div class="storbar"><i id="pwfm4bar"></i></div>
       <div class="storrow"><span class="storlab">视频预缓冲 <span id="pwprev-arrow" onclick="togglePwPrev()" style="cursor:pointer;font-size:11px;color:var(--muted2)">▸</span></span><span class="storval" id="pwprev">读取中…</span></div>
       <div class="storbar"><i id="pwprevbar"></i></div>
@@ -6244,7 +6244,8 @@ async function pollPrewarm() {
     if (sb) { sb.style.width = sp + '%'; sb.style.background = storColor(sp); }
     if (cv) cv.textContent = fsz(d.cache_used) + ' / ' + fsz(d.cache_limit) + ' · ' + cp + '%';
     if (cb) { cb.style.width = cp + '%'; cb.style.background = storColor(cp); }
-    if (fv) fv.textContent = fsz(d.comp_used || 0) + ' / ' + fsz(d.comp_limit || 0) + ' · ' + fp + '%';
+    if (fv) fv.textContent = '事件 ' + fsz(d.comp_ev_used || 0) + ' / ' + fsz(d.comp_ev_limit || 0) +
+      ' · 浏览 ' + fsz(d.comp_br_used || 0) + ' / ' + fsz(d.comp_br_limit || 0) + ' · ' + fp + '%';
     if (fb2) { fb2.style.width = fp + '%'; fb2.style.background = storColor(fp); }
   } catch (e) {}
 }
@@ -21171,16 +21172,19 @@ _COMP_BASE = os.path.dirname(ARCHIVE.rstrip("/"))          # 归档数据盘根 
 COMP_CACHE_DIR = os.environ.get("TSF_COMP_CACHE") or os.path.join(_COMP_BASE, "cache", "fmp4-cache")
 if not (os.path.isdir(_COMP_BASE) and os.access(_COMP_BASE, os.W_OK)):
     COMP_CACHE_DIR = os.path.join(RUNTIME_DIR, ".compcache")
-COMP_CACHE_MAX = 8 * 1024 * 1024 * 1024   # fMP4 缓存额度 8G: 哨兵事件整段预合成, 保留一天
-COMP_CACHE_MAX_ENV = int(os.environ.get("TSF_COMP_MAX") or 0)
-if COMP_CACHE_MAX_ENV > 0:
-    COMP_CACHE_MAX = COMP_CACHE_MAX_ENV
+# 分池: 哨兵/保存事件独立 6G, 浏览缓存 2G; 看长视频再怎么冲也挤不掉事件
+COMP_EV_DIR = os.path.join(COMP_CACHE_DIR, "ev")
+COMP_BR_MAX = int(os.environ.get("TSF_COMP_MAX") or 2 * 1024 * 1024 * 1024)
+COMP_EV_MAX = int(os.environ.get("TSF_COMP_EV_MAX") or 6 * 1024 * 1024 * 1024)
+COMP_CACHE_MAX = COMP_BR_MAX + COMP_EV_MAX   # 兼容旧字段(合计)
 
 
 def _comp_cache_key(paths, qv):
+    # v4: 路径先排序再算 key —— 预热线程按文件名排序、前端按 camSort 顺序传,
+    #     同一段必须算出同一个 key, 否则预热白做、播放永远命中不了。
     # v3: 落盘后再 remux faststart(可拖动) 且带 offset sidecar, 旧缓存不能混用
-    h = hashlib.sha1(b"v3|")
-    for fp in paths:
+    h = hashlib.sha1(b"v4|")
+    for fp in sorted(paths):
         try:
             st = os.stat(fp)
             h.update(("%s|%d|%d|" % (fp, st.st_size, st.st_mtime)).encode())
@@ -21190,63 +21194,115 @@ def _comp_cache_key(paths, qv):
     return h.hexdigest()[:24]
 
 
-def _compcache_used():
-    """fMP4 合成缓存已占用字节 (只算成品 .mp4; 进行中的 .part 不计入)。"""
+def _comp_pool_of(paths):
+    """这段该进哪个池: SentryClips/SavedClips 是证据(事件池), 其余是浏览池。"""
     try:
-        total = 0
-        for fn in os.listdir(COMP_CACHE_DIR):
-            if not fn.endswith(".mp4"):
-                continue
-            try:
-                total += os.path.getsize(os.path.join(COMP_CACHE_DIR, fn))
-            except OSError:
-                pass
-        return total
-    except OSError:
-        return 0
-
-
-def _comp_cache_cleanup():
-    try:
-        # 异常中断留下的 .part / .remux.mp4 超过 2 分钟一律清掉, 免得占着缓存额度
-        now = time.time()
-        for fn in os.listdir(COMP_CACHE_DIR):
-            if not (fn.endswith(".part") or fn.endswith(".remux.mp4") or fn.endswith(".meta.json.tmp")):
-                continue
-            fp = os.path.join(COMP_CACHE_DIR, fn)
-            try:
-                if now - os.path.getmtime(fp) > 120:
-                    os.unlink(fp)
-            except OSError:
-                pass
-        items = []
-        for fn in os.listdir(COMP_CACHE_DIR):
-            fp = os.path.join(COMP_CACHE_DIR, fn)
-            if not fn.endswith(".mp4") or fn.endswith(".remux.mp4"):
-                continue
-            try:
-                items.append((os.path.getmtime(fp), os.path.getsize(fp), fp))
-            except OSError:
-                pass
-        total = sum(sz for _, sz, _ in items)
-        for _, sz, fp in sorted(items):
-            if total <= COMP_CACHE_MAX:
-                break
-            try:
-                os.unlink(fp)
-                total -= sz
-                meta = _comp_meta_path(fp)
-                if os.path.isfile(meta):
-                    os.unlink(meta)
-            except OSError:
-                pass
-    except OSError:
+        root = os.path.realpath(ARCHIVE).rstrip("/")
+        p0 = os.path.realpath(os.path.dirname(paths[0]))
+        for sub in ("SentryClips", "SavedClips"):
+            if p0.startswith(os.path.join(root, sub) + os.sep):
+                return "ev"
+    except Exception:
         pass
+    return "br"
+
+
+def _comp_candidates(paths, qv):
+    """同一个 key 的两个候选: 先本池, 再另一池(兼容分池前的旧缓存)。"""
+    key = _comp_cache_key(paths, qv) + ".mp4"
+    ev = os.path.join(COMP_EV_DIR, key)
+    br = os.path.join(COMP_CACHE_DIR, key)
+    return (ev, br) if _comp_pool_of(paths) == "ev" else (br, ev)
+
+
+def _comp_cache_file(paths, qv):
+    """该段该档应写入的缓存文件(按池)。"""
+    return _comp_candidates(paths, qv)[0]
+
+
+def _compcache_used(pool=""):
+    """fMP4 缓存已占用字节 (只算成品 .mp4; 进行中的 .part 不计入)。pool: ev/br/空=合计。"""
+    dirs = [COMP_EV_DIR] if pool == "ev" else ([COMP_CACHE_DIR] if pool == "br" else [COMP_CACHE_DIR, COMP_EV_DIR])
+    total = 0
+    for d in dirs:
+        try:
+            for fn in os.listdir(d):
+                fp = os.path.join(d, fn)
+                if fn.endswith(".mp4") and os.path.isfile(fp):
+                    total += os.path.getsize(fp)
+        except OSError:
+            pass
+    return total
+
+
+def _comp_cleanup_pool(d, limit, protect=""):
+    """单个池的清理: 残留文件 2 分钟; 成品按 mtime 最旧先删到额度内。
+
+    protect 用于刚产出的文件: 额度被设得比单条产物还小时, 至少别把自己当场删掉。
+    """
+    try:
+        now = time.time()
+        names = os.listdir(d)
+    except OSError:
+        return
+    for fn in names:
+        fp = os.path.join(d, fn)
+        if not (fn.endswith(".part") or fn.endswith(".remux.mp4") or fn.endswith(".meta.json.tmp")):
+            continue
+        try:
+            if os.path.isfile(fp) and now - os.path.getmtime(fp) > 120:
+                os.unlink(fp)
+        except OSError:
+            pass
+    items = []
+    for fn in names:
+        fp = os.path.join(d, fn)
+        if not fn.endswith(".mp4") or fn.endswith(".remux.mp4") or not os.path.isfile(fp):
+            continue
+        try:
+            items.append((os.path.getmtime(fp), os.path.getsize(fp), fp))
+        except OSError:
+            pass
+    total = sum(sz for _, sz, _ in items)
+    for _, sz, fp in sorted(items):
+        if total <= limit:
+            break
+        if protect and os.path.abspath(fp) == protect:
+            continue
+        try:
+            os.unlink(fp)
+            total -= sz
+            meta = _comp_meta_path(fp)
+            if os.path.isfile(meta):
+                os.unlink(meta)
+        except OSError:
+            pass
+
+
+def _comp_cache_cleanup(protect=""):
+    _comp_cleanup_pool(COMP_CACHE_DIR, COMP_BR_MAX, protect)
+    _comp_cleanup_pool(COMP_EV_DIR, COMP_EV_MAX, protect)
+
+
+def comp_cache_sweep_loop():
+    """定期收敛合成缓存额度: 改额度、异常残留、上次没清干净, 都靠这一轮兜住。
+
+    只 stat/删文件, 不动 ffmpeg; 车机在写 U 盘时直接跳过本轮, 不抢 IO。
+    """
+    time.sleep(90)
+    while True:
+        try:
+            if not car_writing():
+                _comp_cache_cleanup()
+        except Exception:
+            pass
+        time.sleep(600)
 
 
 # ---------- 合成生产者: 与 HTTP 解耦, 断连不影响合成跑完(预缓冲) ----------
 # 生产线程串行跑(同时只有一个硬件编码器), 结果写 .part, 完成后 remux faststart 转正;
 # 每个客户端只是"跟读 .part", 所以关掉页面/断网都不会浪费已经跑了一半的合成。
+LAST_Q = {"q": "360p"}      # 最近一次播放用的档位; 事件预热照这个档做, 别永远 360p
 COMP_JOBS = {}              # key(cfile) -> job dict
 COMP_QUEUE = []
 COMP_QCOND = threading.Condition()
@@ -21388,13 +21444,17 @@ def _comp_preheat_loop():
                     if len(files) < 2:
                         continue
                     paths = [os.path.join(p, f) for f in order_files(files)]
-                    cfile = os.path.join(COMP_CACHE_DIR, _comp_cache_key(paths, "360p") + ".mp4")
-                    if os.path.isfile(cfile) and os.path.getsize(cfile) > 1024:
+                    q = os.environ.get("TSF_COMP_PREHEAT_Q") or LAST_Q["q"]
+                    if q not in ("360p", "480p", "720p"):
+                        q = "360p"
+                    cfile = _comp_cache_file(paths, q)
+                    if any(os.path.isfile(c) and os.path.getsize(c) > 1024
+                           for c in _comp_candidates(paths, q)):
                         continue
                     job = COMP_JOBS.get(cfile)
                     if job and job.get("state") in ("queued", "running"):
                         continue
-                    _comp_enqueue(paths, "360p", cfile,
+                    _comp_enqueue(paths, q, cfile,
                                   "%s.%d.part" % (cfile, os.getpid()),
                                   _event_offset(paths))
                     break       # 一次只排一个; 队列自身串行, 不必一次塞满
@@ -21517,7 +21577,7 @@ def _comp_produce(job):
         job["faststart"] = bool(ok)
         job["state"] = "done"
         try:
-            _comp_cache_cleanup()
+            _comp_cache_cleanup(protect=os.path.abspath(cfile))
         except Exception:
             pass
     except Exception as ex:
@@ -21630,10 +21690,13 @@ def _composite_cmd(paths, qv):
                   % (i, cw, ch, i))
     fc.append("".join("[v%d]" % i for i in range(len(paths))) +
               "xstack=inputs=%d:layout=%s:fill=black[vout]" % (len(paths), layout))
-    bitrate = max(1200, (ow * oh) // 700)
+    # 恒定质量(CQP)替代固定码率: rkmpp 没有 crf, 用 rc_mode=2 + qp 区间; 小画面同等画质更省,
+    # 大画面限制 QP 上下限避免糊或爆码率
+    qp = {"360p": 26, "480p": 25, "720p": 24, "1080p": 22, "orig": 20}.get(qv, 26)
     cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-an",
-            "-c:v", "h264_rkmpp", "-b:v", "%dk" % bitrate, "-pix_fmt", "yuv420p",
-            "-g", "24", "-flush_packets", "1"]
+            "-c:v", "h264_rkmpp", "-rc_mode", "2",
+            "-qp_init", str(qp), "-qp_max", str(qp + 4), "-qp_min", str(qp - 4),
+            "-pix_fmt", "yuv420p", "-g", "24", "-flush_packets", "1"]
     try:
         dur = probe_duration(paths[0])
         if dur and dur > 0:
@@ -22198,6 +22261,8 @@ class Handler(BaseHTTPRequestHandler):
         qv = (qs.get("q") or ["360p"])[0]
         if qv not in ("360p", "480p", "720p", "1080p", "orig"):
             qv = "360p"
+        if qv in ("360p", "480p", "720p"):
+            LAST_Q["q"] = qv
         # 事件偏移: 前端可传 ?off=, 否则服务端从 event.json 自动算(点开直接跳到事发时刻)
         off = 0.0
         try:
@@ -22211,7 +22276,13 @@ class Handler(BaseHTTPRequestHandler):
         if cacheable:
             try:
                 os.makedirs(COMP_CACHE_DIR, exist_ok=True)
-                cfile = os.path.join(COMP_CACHE_DIR, _comp_cache_key(paths, qv) + ".mp4")
+                os.makedirs(COMP_EV_DIR, exist_ok=True)
+                for cand in _comp_candidates(paths, qv):
+                    if os.path.isfile(cand) and os.path.getsize(cand) > 1024:
+                        cfile = cand
+                        break
+                if not cfile:
+                    cfile = _comp_cache_file(paths, qv)
             except OSError:
                 cfile = ""
             if cfile and os.path.isfile(cfile) and os.path.getsize(cfile) > 1024:
@@ -22565,12 +22636,16 @@ class Handler(BaseHTTPRequestHandler):
             qv = (q.get("q") or ["360p"])[0]
             if qv not in ("360p", "480p", "720p"):
                 qv = "360p"
+            cfile = ""
             try:
-                cfile = os.path.join(COMP_CACHE_DIR, _comp_cache_key(paths, qv) + ".mp4")
+                for cand in _comp_candidates(paths, qv):
+                    if os.path.isfile(cand) and os.path.getsize(cand) > 1024:
+                        cfile = cand
+                        break
             except Exception:
                 cfile = ""
             meta = _comp_read_meta(cfile) if cfile else {}
-            cached = bool(cfile and os.path.isfile(cfile) and os.path.getsize(cfile) > 1024)
+            cached = bool(cfile)
             self._json({"cached": cached,
                         "offset": float(meta.get("offset") or 0.0),
                         "dur": float(meta.get("dur") or 0.0)})
@@ -22825,6 +22900,8 @@ class Handler(BaseHTTPRequestHandler):
                         "sys_used": sys_used, "sys_total": sys_total,
                         "cache_used": _prebuf_used(), "cache_limit": _PREVIEW_CACHE_LIMIT,
                         "comp_used": _compcache_used(), "comp_limit": COMP_CACHE_MAX,
+                        "comp_ev_used": _compcache_used("ev"), "comp_ev_limit": COMP_EV_MAX,
+                        "comp_br_used": _compcache_used("br"), "comp_br_limit": COMP_BR_MAX,
                         "qs": PREWARM_QS})
         elif path == "/api/speedtest":
             # 真实测速用: 返回指定大小的随机字节, 禁用缓存
@@ -24523,5 +24600,6 @@ if __name__ == "__main__":
     threading.Thread(target=hw_warm_loop, daemon=True).start()        # 硬解探测后台跑, 不堵接口
     threading.Thread(target=stats_warm_once, daemon=True).start()     # 归档页统计预热
     threading.Thread(target=_comp_preheat_loop, daemon=True).start() # 哨兵事件自动预合成(打开即播/跳事发点)
+    threading.Thread(target=comp_cache_sweep_loop, daemon=True).start() # 合成缓存额度定时收敛(改额度不用等下一次合成)
     srv.serve_forever()
 
