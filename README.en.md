@@ -171,31 +171,28 @@ V3 is the first release on the **Radxa official Debian 12 BSP (kernel 6.1.84)** 
 
 **System**
 
-- AX200 (`iwlwifi`): Wi-Fi STA + 2.4 GHz hotspot coexist (NetworkManager only owns `end1`; `wlp1s0/ap0` unmanaged, `wpa_supplicant@wlp1s0` + `udhcpc`).
+- Onboard Wi-Fi `unisoc_wifi`: STA or hotspot, AP+STA coexistence not supported.
 - Hostname, Asia/Shanghai timezone, BSP `pwm-fan` cooling, USB Gadget writing `mass_storage.0/lun.0/file` directly.
 
 ---
 
-## Supported device (ROCK 3A only)
+## Supported device (SY910 only)
 
-This repository is maintained and verified for the **Radxa ROCK 3A (RK3568)** only. Other boards, routers or NAS devices are not adapted; they will not install or will lack features, and are out of scope.
+This repository is maintained and verified for the **SY910 (RK3528)** only. ROCK3A, F50 and other hardware are out of scope here; use their own repositories.
 
 | Item | Measured on this unit |
 |---|---|
-| Board | Radxa ROCK 3A (RK3568, 4× Cortex-A55) |
-| RAM | 2GB (1.9GiB usable) |
-| System storage | eMMC 58.3GB (`mmcblk0`, rootfs ~57GB) |
-| Data drive | USB 470GB (`sda1`, ext4, mounted at `/mnt/tsf-storage`, holds image / archive / cache) |
-| OS | Radxa official Debian 12 bookworm BSP |
-| Kernel | `6.1.84-15-rk2410-nocsf` (aarch64, BSP) |
-| Wi-Fi | Intel Wi-Fi 6 AX200 (`8086:2723`, iwlwifi) |
-| Bluetooth | AX200 integrated USB (`8087:0029`, hci0/hci1 when enumerated) |
-| Ethernet | `end1` gigabit, NetworkManager DHCP (legacy Armbian: `end0`) |
-| Fan | BSP `pwm-fan` driver (hwmon `pwmfan` / `pwm1`, 25 kHz); old mainline needs the `rock3a-pwm8-fan` overlay |
-| USB | USB3 OTG port as Gadget, connected to the car |
+| Board | SY910 (RK3528) |
+| RAM | 2GB |
+| System storage | eMMC |
+| Data drive | USB drive (ext4, mounted at `/mnt/tsf-storage`, holds image / archive / cache) |
+| OS | Armbian trixie / Debian 13.7 |
+| Kernel | `6.12.81-rk35xx-ophub` |
+| Wi-Fi | Onboard `unisoc_wifi` (AP+STA coexistence not supported) |
+| USB | USB OTG port as Gadget, connected to the car |
 
-**Used**: USB3 OTG (car), `end1` (Ethernet), AX200 (Wi-Fi STA + 2.4 GHz hotspot), Bluetooth, PWM fan header, eMMC (system), USB data drive (image / archive / cache).
-**Unused**: HDMI, USB Host, M.2, audio and other ports are not required by this design and stay idle.
+**Used**: USB OTG (car), Ethernet, onboard Wi-Fi, eMMC (system), USB data drive (image / archive / cache).
+**Unused**: HDMI, USB Host, audio and other ports are not required by this design and stay idle.
 
 **Hard requirements**: non-empty `/sys/class/udc/`, configfs + `USB_F_MASS_STORAGE`, kernel exFAT, loop / losetup, root, and a car USB port that can supply power. The OS must be Debian 12/13 (BSP or Armbian) with systemd; Python 3.7+ (the viewer has zero third-party dependencies); ffmpeg only affects thumbnails and transcoding and does not block installation.
 

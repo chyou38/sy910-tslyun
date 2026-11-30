@@ -178,31 +178,28 @@ V3 是切到 **Radxa 官方 Debian 12 BSP（内核 6.1.84）** 后的第一个�
 
 **系统**
 
-- 网卡 AX200（`iwlwifi`）：WiFi STA + 2.4G 热点共存（NM 只接管 `end1`，`wlp1s0/ap0` unmanaged，`wpa_supplicant@wlp1s0` + `udhcpc`）。
+- 板载 WiFi `unisoc_wifi`：可做 STA 或热点，不支持 AP+STA 并存。
 - 主机名、时区（Asia/Shanghai）、风扇（BSP `pwm-fan`）、USB Gadget 直写 `mass_storage.0/lun.0/file`。
 
 ---
 
-## 适配设备（仅 ROCK 3A）
+## 适配设备（仅 SY910）
 
-本仓库只针对 **Radxa ROCK 3A（RK3568）** 维护和验证；其他型号的开发板、路由器或 NAS 未适配，装不上或功能不可用，不在支持范围。
+本仓库只针对 **SY910（RK3528）** 维护和验证；ROCK3A、F50 等其他硬件未适配，请使用各自的仓库。
 
 | 项目 | 本机实测 |
 |---|---|
-| 主板 | Radxa ROCK 3A（RK3568，4× Cortex-A55） |
-| 内存 | 2GB（可用 1.9GiB） |
-| 系统盘 | eMMC 58.3GB（`mmcblk0`，根分区约 57GB） |
-| 数据盘 | USB 470GB（`sda1`，ext4，挂 `/mnt/tsf-storage`，存镜像/归档/缓存） |
-| 系统 | Radxa 官方 Debian 12 bookworm BSP |
-| 内核 | `6.1.84-15-rk2410-nocsf`（aarch64，BSP） |
-| 无线网卡 | Intel Wi-Fi 6 AX200（`8086:2723`，iwlwifi） |
-| 蓝牙 | AX200 集成 USB（`8087:0029`，正常枚举时 hci0/hci1） |
-| 有线网卡 | `end1` 千兆，NetworkManager DHCP（旧 Armbian 为 `end0`） |
-| 风扇 | BSP `pwm-fan` 驱动（hwmon `pwmfan` / `pwm1`，25kHz）；旧 mainline 需 `rock3a-pwm8-fan` overlay |
-| USB | USB3 OTG 口做 Gadget，接车机 |
+| 主板 | SY910（RK3528） |
+| 内存 | 2GB |
+| 系统盘 | eMMC |
+| 数据盘 | USB 数据盘（ext4，挂 `/mnt/tsf-storage`，存镜像/归档/缓存） |
+| 系统 | Armbian trixie / Debian 13.7 |
+| 内核 | `6.12.81-rk35xx-ophub` |
+| 无线网卡 | 板载 `unisoc_wifi`（不支持 AP+STA 并存） |
+| USB | USB OTG 口做 Gadget，接车机 |
 
-**已使用**：USB3 OTG（车机）、`end1`（有线）、AX200（WiFi STA + 2.4G 热点）、蓝牙、PWM 风扇座、eMMC（系统）、USB 数据盘（镜像/归档/缓存）。
-**未使用**：HDMI、USB Host、M.2、音频等接口本方案不依赖，保持空闲。
+**已使用**：USB OTG（车机）、有线网口、板载 WiFi、eMMC（系统）、USB 数据盘（镜像/归档/缓存）。
+**未使用**：HDMI、USB Host、音频等接口本方案不依赖，保持空闲。
 
 **硬门槛**：`/sys/class/udc/` 非空、configfs + `USB_F_MASS_STORAGE`、内核 exFAT、loop / losetup、root，且车机 USB 口能供电。系统必须是 Debian 12/13（BSP 或 Armbian）systemd；Python 3.7+（查看器零第三方依赖）；ffmpeg 只影响缩略图与转码，缺失不阻塞安装。
 
