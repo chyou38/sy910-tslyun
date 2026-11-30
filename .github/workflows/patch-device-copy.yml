@@ -1,0 +1,23 @@
+name: patch-device-copy
+on:
+  push:
+    branches: [main]
+    paths: ['.github/scripts/patch_device.py', '.github/workflows/patch-device-copy.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rewrite device section
+        run: |
+          python3 .github/scripts/patch_device.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md README.en.md
+          git commit -m "docs: 适配设备话术改为仅 SY910"
+          git push origin HEAD:main HEAD:beta
