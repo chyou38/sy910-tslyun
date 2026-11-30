@@ -82,7 +82,7 @@ This repository serves **SY910 (RK3528) only** and is fully isolated from the RO
 | 🌐 Fixed LAN address | The installer tries to install and enable Avahi mDNS and advertises `http://tsl.local` on the LAN (default host name `tsl`; change with `--mdns NAME`), so IP changes do not change the address. LAN only; standard mDNS supports only the `.local` suffix. |
 | 🔄 Online update | Multiple sources raced in parallel with a GitHub API fallback; `version.json` uses an Ed25519 signature plus per-file SHA-256 checks, then verifies → backs up → swaps atomically → restarts, with one-click rollback. Settings → Update can switch between **stable `main` / beta `beta`**. Auto-update is on by default, but is deferred while the car is writing the USB drive, live-sync is moving recordings, a network rollback is unconfirmed, or playback / composition is running. |
 | 🎨 Personalization | Custom title icon and name (defaults to 「TSL哨兵云盘」), dark / light / auto theme, 4 UI styles (Default / Apple / Claude / Pixel), 10 UI languages, background skins, lock chime (`LockChime.wav`), wraps `Wraps/`. |
-| 🛡 Robustness | Journaled ext4 archive, boot-time self-check, service auto-restart, automatic LUN re-attach via `*/2` cron after eject, recovery from power loss. The repo also ships an optional `scripts/tsf-watch.sh`: a 10-second heartbeat with local `/opt/tesla-sentry/watch.log`. It **does not push the CmaFree low-watermark alert to Feishu by default** (0–1 MB is normal on RK3568); set `TSF_WATCH_ALERT_CMA=1` in the service environment to restore it. |
+| 🛡 Robustness | Journaled ext4 archive, boot-time self-check, service auto-restart, automatic LUN re-attach via `*/2` cron after eject, recovery from power loss. The repo also ships an optional `scripts/tsf-watch.sh`: a 10-second heartbeat with local `/opt/tesla-sentry/watch.log`. It **does not push the CmaFree low-watermark alert to Feishu by default** (0–1 MB is normal on RK3528); set `TSF_WATCH_ALERT_CMA=1` in the service environment to restore it. |
 
 ---
 
@@ -223,7 +223,7 @@ sudo ./install.sh --archive /mnt/tsf-storage/tsf-data/archive \
                   --cache   /mnt/tsf-storage/tsf-data/cache
 ```
 
-The installer verifies the board is a ROCK 3A (RK3568) → checks kernel gadget / exFAT / Python → **installs the bundled ffmpeg-rockchip (`dist/rkmpp`, hardware decode/encode; failure is a warning only)** → installs into `/opt/tesla-sentry/`, writes `/etc/tesla-sentry.conf` → tries to install and enable Avahi mDNS → registers `tesla-gadget` / `sentry-viewer` / `tesla-live` / `pwm-fan-control` / `tsf-ap-policy.timer` systemd services and a `*/2` cron for USB LUN self-heal; on NetworkManager (BSP) it also configures `wlp1s0/ap0` as unmanaged, `wpa_supplicant@wlp1s0`, `tsf-wifi-dhcp`, `tsf-bt-name` → generates a random login password → creates the library directory → starts services and prints status. Missing fonts or kernel options are warnings, not fatal. **No image is created by default; choose the disk and capacity in the web UI after installation.**
+The installer verifies the board is a SY910 (RK3528) → checks kernel gadget / exFAT / Python → **installs the bundled ffmpeg-rockchip (`dist/rkmpp`, hardware decode/encode; failure is a warning only)** → installs into `/opt/tesla-sentry/`, writes `/etc/tesla-sentry.conf` → tries to install and enable Avahi mDNS → registers `tesla-gadget` / `sentry-viewer` / `tesla-live` / `pwm-fan-control` / `tsf-ap-policy.timer` systemd services and a `*/2` cron for USB LUN self-heal; on NetworkManager (BSP) it also configures `wlp1s0/ap0` as unmanaged, `wpa_supplicant@wlp1s0`, `tsf-wifi-dhcp`, `tsf-bt-name` → generates a random login password → creates the library directory → starts services and prints status. Missing fonts or kernel options are warnings, not fatal. **No image is created by default; choose the disk and capacity in the web UI after installation.**
 
 **2. Open the page and create the virtual drive yourself**: visit `http://<device-ip>` or `http://tsl.local` (phone on the box hotspot, USB Ethernet, or your own Tailscale / frp). First login is `admin`; the password is in the install output or `/opt/tesla-sentry/auth.conf`. Open **Personalization → Car USB**; "Device & Storage" will say "virtual USB drive not configured":
 
@@ -282,7 +282,7 @@ Main configuration: `/etc/tesla-sentry.conf` (restart services after changes).
 | `TSF_FREE_MIN_MB` / `TSF_FREE_TARGET_MB` | `4096` / `10240` | Free-space cleanup trigger and target |
 | `TSF_CACHE` | `<install dir>/cache` | Thumbnail / telemetry / composite temp cache; BSP uses `/mnt/tsf-storage/tsf-data/cache` |
 | `TSF_LIB` | `/mnt/tsf-storage/tsf-data/exports` | Library directory (composites / exports); retention is changed in My Library (1–180 days, stored as `lib_ttl_days` in `settings.json`), 20 GB hard cap |
-| `TSF_VPU_TRANSCODE_ON` / `TSF_TR_CODES` | `1` / `3` | Hardware transcode switch / concurrency; RK3568 has one hardware encoder instance, 3 is the long-term measured balance |
+| `TSF_VPU_TRANSCODE_ON` / `TSF_TR_CODES` | `1` / `3` | Hardware transcode switch / concurrency; RK3528 has one hardware encoder instance, 3 is the long-term measured balance |
 | `TSF_PREVIEW_CACHE` | `/opt/tesla-sentry/preview-cache` | Prebuffer cache; defaults to eMMC, recommended on the data drive (`/mnt/tsf-storage/tsf-data/preview-cache`) |
 | `TSF_PREWARM` | `1` | Background prewarm switch; `0` disables it and transcodes on demand |
 | `TSF_MDNS_NAME` | `tsl` | mDNS host name for `http://tsl.local`; restart avahi-daemon after changing |
@@ -363,7 +363,7 @@ systemctl restart sentry-viewer
 
 ### Watchdog script (optional)
 
-The repo ships `scripts/tsf-watch.sh`: it samples USB / memory / temperature / service state every 10 seconds and writes anomalies to `/opt/tesla-sentry/watch.log`; optional Feishu alerts go through the viewer loopback endpoint and reuse the push configuration. **CmaFree low-watermark alerts are off by default** (0–1 MB is normal on RK3568); set `TSF_WATCH_ALERT_CMA=1` in the systemd environment to restore them.
+The repo ships `scripts/tsf-watch.sh`: it samples USB / memory / temperature / service state every 10 seconds and writes anomalies to `/opt/tesla-sentry/watch.log`; optional Feishu alerts go through the viewer loopback endpoint and reuse the push configuration. **CmaFree low-watermark alerts are off by default** (0–1 MB is normal on RK3528); set `TSF_WATCH_ALERT_CMA=1` in the systemd environment to restore them.
 
 ---
 

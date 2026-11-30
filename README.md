@@ -72,7 +72,7 @@
 | 🌐 内网固定地址 | 安装时尝试启用 Avahi mDNS，在局域网广播 `http://tsl.local`（默认主机名 `tsl`，`--mdns NAME` 可改）；换 IP 不用重新记地址。仅同一局域网有效，标准 mDNS 只支持 `.local` 后缀。 |
 | 🔄 在线升级 | 多源并发竞速 + GitHub API 实时兜底；`version.json` 使用 Ed25519 签名 + 发布文件 SHA-256 校验，下载后校验 → 备份 → 原子替换 → 自动重启，出问题一键回滚。设置 → 更新里可切换**稳定版 `main` / 测试版 `beta`**；自动更新默认开启，但车机正在写 U 盘、live-sync 正在搬录像、网络回滚未确认或播放/合成任务运行时一律推迟。 |
 | 🎨 个性化 | 标题图标与名称可自定义（默认「TSL哨兵云盘」）、深 / 浅 / 自动主题，4 套界面风格（默认 / Apple / Claude / 像素），10 种界面语言、网页背景换肤、锁车音（`LockChime.wav`）、涂装 `Wraps/`。 |
-| 🛡 稳定性 | 归档区 ext4 日志式、开机自检、服务自动拉起、**USB 自愈狗 1 秒级监控，车机 U 盘被弹出或异常断开时立即热挂回，失败再完整恢复；你主动点「连接」管理时自动暂停让路，并显示本次开机累计触发次数**、断电自愈。仓库另带可选的 `scripts/tsf-watch.sh`：每 10 秒心跳、异常写本地 `/opt/tesla-sentry/watch.log`；默认**不推 CmaFree 低水位飞书告警**（该值在 RK3568 上长期 0–1MB 属正常波动），需要恢复时在服务里设 `TSF_WATCH_ALERT_CMA=1`。 |
+| 🛡 稳定性 | 归档区 ext4 日志式、开机自检、服务自动拉起、**USB 自愈狗 1 秒级监控，车机 U 盘被弹出或异常断开时立即热挂回，失败再完整恢复；你主动点「连接」管理时自动暂停让路，并显示本次开机累计触发次数**、断电自愈。仓库另带可选的 `scripts/tsf-watch.sh`：每 10 秒心跳、异常写本地 `/opt/tesla-sentry/watch.log`；默认**不推 CmaFree 低水位飞书告警**（该值在 RK3528 上长期 0–1MB 属正常波动），需要恢复时在服务里设 `TSF_WATCH_ALERT_CMA=1`。 |
 
 ---
 
@@ -230,7 +230,7 @@ sudo ./install.sh --archive /mnt/tsf-storage/tsf-data/archive \
                   --cache   /mnt/tsf-storage/tsf-data/cache
 ```
 
-安装会：先校验主板是否为 ROCK 3A（RK3568）→ 检查内核 gadget / exFAT / Python → **自动安装仓库自带的 ffmpeg-rockchip（`dist/rkmpp`，硬解硬编，失败只警告）** → 装到 `/opt/tesla-sentry/`、写 `/etc/tesla-sentry.conf` → 尝试安装并启用 Avahi mDNS → 注册 `tesla-gadget` / `sentry-viewer` / `tesla-live` / `pwm-fan-control` / `tsf-ap-policy.timer` 等 systemd 服务与一条 cron（`*/2` 的 U 盘 LUN 自愈）；检测到 NetworkManager（BSP）时额外配置 `wlp1s0/ap0` unmanaged、`wpa_supplicant@wlp1s0`、`tsf-wifi-dhcp`、`tsf-bt-name` → 生成随机登录密码 → 创建作品库目录 → 启动并打印状态。字体、部分内核项缺失只警告不中止。**默认不建盘，安装完成后由你在网页里选择硬盘和容量。**
+安装会：先校验主板是否为 SY910（RK3528）→ 检查内核 gadget / exFAT / Python → **自动安装仓库自带的 ffmpeg-rockchip（`dist/rkmpp`，硬解硬编，失败只警告）** → 装到 `/opt/tesla-sentry/`、写 `/etc/tesla-sentry.conf` → 尝试安装并启用 Avahi mDNS → 注册 `tesla-gadget` / `sentry-viewer` / `tesla-live` / `pwm-fan-control` / `tsf-ap-policy.timer` 等 systemd 服务与一条 cron（`*/2` 的 U 盘 LUN 自愈）；检测到 NetworkManager（BSP）时额外配置 `wlp1s0/ap0` unmanaged、`wpa_supplicant@wlp1s0`、`tsf-wifi-dhcp`、`tsf-bt-name` → 生成随机登录密码 → 创建作品库目录 → 启动并打印状态。字体、部分内核项缺失只警告不中止。**默认不建盘，安装完成后由你在网页里选择硬盘和容量。**
 
 **2. 打开网页，自己创建虚拟U盘**：浏览器访问 `http://<设备IP>` 或 `http://tsl.local`（手机连设备热点、USB 网卡直连，或自行加 Tailscale / frp）。首次登录账号 `admin`，密码见安装输出或 `/opt/tesla-sentry/auth.conf`。打开 **「个性化 → 车机U盘」**，里面的「设备与存储」会提示「未配置虚拟U盘」：
 
@@ -289,7 +289,7 @@ sudo systemctl restart sentry-viewer
 | `TSF_FREE_MIN_MB` / `TSF_FREE_TARGET_MB` | `4096` / `10240` | 空间兜底清理的触发阈值与目标 |
 | `TSF_CACHE` | `<安装目录>/cache` | 缩略图 / 遥测 / 合成临时缓存；BSP 部署为 `/mnt/tsf-storage/tsf-data/cache` |
 | `TSF_LIB` | `/mnt/tsf-storage/tsf-data/exports` | 作品库目录（合成 / 导出成品）；保留天数在网页「我的作品」里改（1~180 天，存 `settings.json` 的 `lib_ttl_days`），容量硬顶 20GB |
-| `TSF_VPU_TRANSCODE_ON` / `TSF_TR_CODES` | `1` / `3` | 硬转开关 / 并发路数；RK3568 只有一个硬编实例，3 是长期实测的平衡点 |
+| `TSF_VPU_TRANSCODE_ON` / `TSF_TR_CODES` | `1` / `3` | 硬转开关 / 并发路数；RK3528 只有一个硬编实例，3 是长期实测的平衡点 |
 | `TSF_PREVIEW_CACHE` | `/opt/tesla-sentry/preview-cache` | 预缓冲缓存；默认在 eMMC，建议 BSP 改到数据盘（`/mnt/tsf-storage/tsf-data/preview-cache`） |
 | `TSF_PREWARM` | `1` | 后台预缓冲开关；设 `0` 关闭，播放时按需转码 |
 | `TSF_MDNS_NAME` | `tsl` | mDNS 主机名，对应 `http://tsl.local`；改完重启 avahi-daemon |
@@ -372,7 +372,7 @@ systemctl restart sentry-viewer
 
 ### 巡检脚本（可选）
 
-仓库带 `scripts/tsf-watch.sh`，每 10 秒采一轮 USB / 内存 / 温度 / 服务状态，异常写 `/opt/tesla-sentry/watch.log`；需要飞书告警时经 viewer 回环接口复用推送配置。**CmaFree 低水位默认不推飞书**（RK3568 上 0–1MB 属正常波动），要恢复把 `TSF_WATCH_ALERT_CMA=1` 写进 systemd 环境。
+仓库带 `scripts/tsf-watch.sh`，每 10 秒采一轮 USB / 内存 / 温度 / 服务状态，异常写 `/opt/tesla-sentry/watch.log`；需要飞书告警时经 viewer 回环接口复用推送配置。**CmaFree 低水位默认不推飞书**（RK3528 上 0–1MB 属正常波动），要恢复把 `TSF_WATCH_ALERT_CMA=1` 写进 systemd 环境。
 
 ---
 
