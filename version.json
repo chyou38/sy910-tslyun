@@ -1,13 +1,16 @@
 {
-  "version": "3.2.88",
+  "version": "3.2.90",
   "date": "2026-11-30",
   "notes": [
-    "fMP4 合成缓存迁到归档区数据盘（cache/fmp4-cache），不再占用系统 eMMC",
-    "缓存额度 60MB → 1GB，按 LRU 保留最近合成段；归档盘未挂载时自动回退安装目录",
-    "归档页新增「fMP4 缓存（1G 额度）」占用行，与预缓冲/归档区占用同口径显示"
+    "合成改成后台队列 + 跟读: 客户端断开不再杀 ffmpeg, 剩余数据写完照样转正成缓存(预缓冲)",
+    "合成完成后 remux faststart(只换封装不重编码), 缓存文件带索引可拖动/可跳转, 失败自动回退原版",
+    "事件偏移落地: event.json 时间戳相对片段起点算 offset, 点开哨兵事件(已预合成)自动跳到事发时刻(新增 /api/comp_meta, 实测 30 秒偏移正确)",
+    "哨兵事件自动预热: 只对 SentryClips 后台预合成, RecentClips 不碰; 串行排队, 车机写入优先",
+    "fMP4 缓存额度 1GB → 8GB, 保留一天; 归档页显示「fMP4 缓存(8G 额度·保留一天)」",
+    "缓存 key 升 v3, 旧的不完整缓存不再混用"
   ],
   "sha256": {
-    "sentry-viewer.py": "6214a2f8db5a522b47e0b64249977ad98e4aedce13b9bdfff52cb0b8fc66a232",
+    "sentry-viewer.py": "4d8caa645d7a0bc2a4c02df39406518a585ab191273d77d7e5ff2b20fb3f5dc3",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -26,5 +29,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "cRTB+aSUe3rd41Y7PSv03gkuTYGVub/SYQIIRWcfcnipDCbx2U6W8NSqARpwSSZMHcc8ppyca/RYOSuZH2OIBA=="
+  "sig": "ree7FI7FrktQK8nMsmx2dm7CS4KrTTRxiqyJwafWVT9TpF+TizYEhws1VCjNvDgxKmc9Za7/qNFBTvDdetTZCw=="
 }

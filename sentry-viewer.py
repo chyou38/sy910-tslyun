@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.88"
+APP_VERSION = "3.2.90"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2914,7 +2914,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <div class="storbar"><i id="pwcachbar"></i></div>
       <div class="storrow"><span class="storlab">归档区占用</span><span class="storval" id="pwarc">读取中…</span></div>
       <div class="storbar"><i id="pwarcbar"></i></div>
-      <div class="storrow"><span class="storlab">fMP4 缓存（1G 额度）</span><span class="storval" id="pwfm4">读取中…</span></div>
+      <div class="storrow"><span class="storlab">fMP4 缓存（8G 额度·保留一天）</span><span class="storval" id="pwfm4">读取中…</span></div>
       <div class="storbar"><i id="pwfm4bar"></i></div>
       <div class="storrow"><span class="storlab">视频预缓冲 <span id="pwprev-arrow" onclick="togglePwPrev()" style="cursor:pointer;font-size:11px;color:var(--muted2)">▸</span></span><span class="storval" id="pwprev">读取中…</span></div>
       <div class="storbar"><i id="pwprevbar"></i></div>
@@ -6471,7 +6471,23 @@ function renderClip() {
     vid._fullUrl = vid._composite ? v.url : qUrl(v.url, shown.length);
     let vsrc = vid._fullUrl;
     /* 合成播放器: 只支持连续播放, 不做预缓冲/任意拖动; 由主看门狗做 8 秒回退 */
-    if (vid._composite) vsrc = v.url;
+    if (vid._composite) {
+      vsrc = v.url;
+      /* 哨兵事件: 已预合成好时把播放头直接落在事发时刻(往后拖能回看触发前的画面)。
+         没合成好的首次流式播放不能 seek, 保持从头播。 */
+      try {
+        fetch('/api/comp_meta?' + (v.url.split('?')[1] || ''), {cache: 'no-store'})
+          .then(r => r.json()).then(d => {
+            const off = d && d.cached ? Number(d.offset || 0) : 0;
+            if (!vid.isConnected || !(off > 0.5)) return;
+            const jump = () => {
+              try { if (off < (vid.duration || 1e9) - 1) vid.currentTime = off; } catch (e) {}
+            };
+            if (vid.readyState >= 1) jump();
+            else vid.addEventListener('loadedmetadata', jump, {once: true});
+          }).catch(() => {});
+      } catch (e) {}
+    }
     /* 多路(3路以上)+选了非原画档: 目标档没就绪时先用 360p 预缓冲顶上。
        6 路同时等其他档要十几秒, 这期间播 4K 原画手机必卡; 360p 转码最快, 首帧 3 秒内,
        播到 14 秒由 tick/switchPreviewVideos 自动切回目标档。先 0 字节 probe 一次确认,
@@ -21155,11 +21171,15 @@ _COMP_BASE = os.path.dirname(ARCHIVE.rstrip("/"))          # 归档数据盘根 
 COMP_CACHE_DIR = os.environ.get("TSF_COMP_CACHE") or os.path.join(_COMP_BASE, "cache", "fmp4-cache")
 if not (os.path.isdir(_COMP_BASE) and os.access(_COMP_BASE, os.W_OK)):
     COMP_CACHE_DIR = os.path.join(RUNTIME_DIR, ".compcache")
-COMP_CACHE_MAX = 1024 * 1024 * 1024   # fMP4 缓存额度 1G, 按 LRU 只留最近几段
+COMP_CACHE_MAX = 8 * 1024 * 1024 * 1024   # fMP4 缓存额度 8G: 哨兵事件整段预合成, 保留一天
+COMP_CACHE_MAX_ENV = int(os.environ.get("TSF_COMP_MAX") or 0)
+if COMP_CACHE_MAX_ENV > 0:
+    COMP_CACHE_MAX = COMP_CACHE_MAX_ENV
 
 
 def _comp_cache_key(paths, qv):
-    h = hashlib.sha1()
+    # v3: 落盘后再 remux faststart(可拖动) 且带 offset sidecar, 旧缓存不能混用
+    h = hashlib.sha1(b"v3|")
     for fp in paths:
         try:
             st = os.stat(fp)
@@ -21188,10 +21208,10 @@ def _compcache_used():
 
 def _comp_cache_cleanup():
     try:
-        # 异常中断留下的 .part 超过 2 分钟一律清掉, 免得占着缓存额度
+        # 异常中断留下的 .part / .remux.mp4 超过 2 分钟一律清掉, 免得占着缓存额度
         now = time.time()
         for fn in os.listdir(COMP_CACHE_DIR):
-            if not fn.endswith(".part"):
+            if not (fn.endswith(".part") or fn.endswith(".remux.mp4") or fn.endswith(".meta.json.tmp")):
                 continue
             fp = os.path.join(COMP_CACHE_DIR, fn)
             try:
@@ -21202,7 +21222,7 @@ def _comp_cache_cleanup():
         items = []
         for fn in os.listdir(COMP_CACHE_DIR):
             fp = os.path.join(COMP_CACHE_DIR, fn)
-            if not fn.endswith(".mp4"):
+            if not fn.endswith(".mp4") or fn.endswith(".remux.mp4"):
                 continue
             try:
                 items.append((os.path.getmtime(fp), os.path.getsize(fp), fp))
@@ -21215,10 +21235,337 @@ def _comp_cache_cleanup():
             try:
                 os.unlink(fp)
                 total -= sz
+                meta = _comp_meta_path(fp)
+                if os.path.isfile(meta):
+                    os.unlink(meta)
             except OSError:
                 pass
     except OSError:
         pass
+
+
+# ---------- 合成生产者: 与 HTTP 解耦, 断连不影响合成跑完(预缓冲) ----------
+# 生产线程串行跑(同时只有一个硬件编码器), 结果写 .part, 完成后 remux faststart 转正;
+# 每个客户端只是"跟读 .part", 所以关掉页面/断网都不会浪费已经跑了一半的合成。
+COMP_JOBS = {}              # key(cfile) -> job dict
+COMP_QUEUE = []
+COMP_QCOND = threading.Condition()
+COMP_ACTIVE = {"key": "", "proc": None, "since": 0.0}
+COMP_WORKER = {"started": False}
+COMP_WORKER_LOCK = threading.Lock()
+
+
+def _comp_meta_path(cfile):
+    return (cfile[:-4] if cfile.endswith(".mp4") else cfile) + ".meta.json"
+
+
+def _comp_dbg(msg):
+    try:
+        with open("/tmp/tsf-compdbg.log", "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+def _comp_write_meta(cfile, meta):
+    """写 sidecar(offset/dur): 前端点开事件时据此直接跳到事发时刻。"""
+    try:
+        tmp = _comp_meta_path(cfile) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        os.replace(tmp, _comp_meta_path(cfile))
+    except OSError:
+        pass
+
+
+def _comp_read_meta(cfile):
+    try:
+        with open(_comp_meta_path(cfile), encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _event_offset(paths):
+    """哨兵事件在视频里发生的偏移秒数: event.json 的 timestamp 减去片段起始时间。
+    车机文件名用本地时间、event.json 是 UTC; 先直接相减, 不在 [0,dur] 内再按 +8h 修正。
+    算不准就返回 0 (从头播), 不会影响其它功能。"""
+    try:
+        ev = os.path.dirname(paths[0])
+        ej = os.path.join(ev, "event.json")
+        if not os.path.isfile(ej):
+            return 0.0
+        with open(ej, encoding="utf-8") as f:
+            meta = json.load(f) or {}
+        ts = str(meta.get("timestamp") or "").strip()
+        if len(ts) < 19:
+            return 0.0
+        et = datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
+        base = os.path.basename(paths[0])
+        stem = base[:-4] if base.lower().endswith(".mp4") else base
+        stem = stem.rsplit("-", 1)[0]          # 2026-11-30_22-14-26
+        st = datetime.datetime.strptime(stem, "%Y-%m-%d_%H-%M-%S")
+        dur = probe_duration(paths[0]) or 0.0
+        for hours in (8, 0):
+            off = (et + datetime.timedelta(hours=hours) - st).total_seconds()
+            if 0 <= off <= max(dur, 1.0):
+                return round(off, 3)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0):
+    """登记一个合成任务; 同 key 已在队列/在跑就直接复用, 不重复起进程。"""
+    with COMP_QCOND:
+        job = COMP_JOBS.get(cfile)
+        if job and job.get("state") in ("queued", "running"):
+            return job
+        job = {"key": cfile, "state": "queued", "paths": list(paths), "qv": qv,
+               "cfile": cfile, "part": cpart, "offset": float(offset or 0.0),
+               "dur": 0.0, "size": 0, "err": "", "faststart": False, "ts": time.time()}
+        COMP_JOBS[cfile] = job
+        COMP_QUEUE.append(cfile)
+        COMP_QCOND.notify_all()
+        _comp_ensure_worker()
+        return job
+
+
+def _comp_ensure_worker():
+    with COMP_WORKER_LOCK:
+        if COMP_WORKER["started"]:
+            return
+        COMP_WORKER["started"] = True
+        threading.Thread(target=_comp_worker, name="tsf-comp-worker", daemon=True).start()
+
+
+def _comp_worker():
+    while True:
+        with COMP_QCOND:
+            while not COMP_QUEUE:
+                COMP_QCOND.wait()
+            key = COMP_QUEUE.pop(0)
+            job = COMP_JOBS.get(key)
+            if not job or job.get("state") != "queued":
+                continue
+            job["state"] = "running"
+        try:
+            _comp_produce(job)
+        except Exception as ex:
+            job["state"] = "error"
+            job["err"] = str(ex)[:200]
+            _comp_dbg("worker error %s: %s" % (os.path.basename(job.get("cfile") or ""), ex))
+            try:
+                if job.get("part") and os.path.isfile(job["part"]):
+                    os.unlink(job["part"])
+            except OSError:
+                pass
+
+
+def _comp_preheat_loop():
+    """哨兵事件后台自动预合成 (只做 SentryClips, 普通 RecentClips 不碰):
+    事件一落地就合成好, 打开即播、可直接跳到事发时刻。
+    每 60 秒扫最近 5 个事件, 一次只排一个; 真跑合成由 COMP worker 串行执行并给车机写入让路。"""
+    if os.environ.get("TSF_COMP_PREHEAT", "1") == "0":
+        return
+    time.sleep(45)
+    while True:
+        try:
+            root = os.path.join(ARCHIVE, "SentryClips")
+            if os.path.isdir(root):
+                evs = []
+                for nm in os.listdir(root):
+                    p = os.path.join(root, nm)
+                    try:
+                        if os.path.isdir(p):
+                            evs.append((os.path.getmtime(p), p))
+                    except OSError:
+                        pass
+                evs.sort(reverse=True)
+                for _, p in evs[:5]:
+                    files = [f for f in os.listdir(p) if f.lower().endswith(".mp4")]
+                    files = latest_group(files)
+                    if len(files) < 2:
+                        continue
+                    paths = [os.path.join(p, f) for f in order_files(files)]
+                    cfile = os.path.join(COMP_CACHE_DIR, _comp_cache_key(paths, "360p") + ".mp4")
+                    if os.path.isfile(cfile) and os.path.getsize(cfile) > 1024:
+                        continue
+                    job = COMP_JOBS.get(cfile)
+                    if job and job.get("state") in ("queued", "running"):
+                        continue
+                    _comp_enqueue(paths, "360p", cfile,
+                                  "%s.%d.part" % (cfile, os.getpid()),
+                                  _event_offset(paths))
+                    break       # 一次只排一个; 队列自身串行, 不必一次塞满
+        except Exception:
+            pass
+        time.sleep(60)
+
+
+def _comp_produce(job):
+    """真正跑一次合成: ffmpeg -> .part -> remux faststart -> 转正 + 写 sidecar。"""
+    cfile, cpart = job["cfile"], job["part"]
+    paths, qv = job["paths"], job["qv"]
+    _comp_dbg("produce start %s q=%s n=%d" % (os.path.basename(cfile), qv, len(paths)))
+    logpath = ""
+    proc = None
+    cfp = None
+    # 占用转码槽: 夜间硬解补档/后台预热看到 USER_TRANS>0 会让位, 避免多路 ffmpeg 抢硬件
+    USER_TRANS[0] += 1
+    try:
+        if os.path.isfile(cfile) and os.path.getsize(cfile) > 1024:
+            job["state"] = "done"
+            return
+        os.makedirs(os.path.dirname(cfile), exist_ok=True)
+        logf = tempfile.NamedTemporaryFile(prefix="tsf-comp-", suffix=".log", delete=False)
+        logpath = logf.name
+        # 车机写的是同一块盘(虚拟U盘镜像就在归档盘上): CPU 降级 + IO 最低优先级,
+        # 每写 8MB 检测到车机在写就再让 0.25s, 保证 U 盘写入永远第一优先。
+        cmd = list(car_cpu_prefix()) + ["nice", "-n", "10"] + _composite_cmd(paths, qv)
+        if os.path.isfile("/usr/bin/ionice"):
+            cmd = ["ionice", "-c", "2", "-n", "7"] + cmd
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, bufsize=0,
+                                start_new_session=True)
+        # 登记到归档优先表: 车机/归档一开始搬盘, trans_priority_loop 会 SIGSTOP 挂起这条合成
+        try:
+            with _TRAN_PROCS_LOCK:
+                _TRAN_PROCS[proc.pid] = {"p": proc, "stopped": False}
+        except Exception:
+            pass
+        COMP_ACTIVE["key"] = cfile
+        COMP_ACTIVE["proc"] = proc
+        COMP_ACTIVE["since"] = time.time()
+        cfp = open(cpart, "wb")
+        written = 0
+        while True:
+            r, _, _ = select.select([proc.stdout], [], [], 60)   # 60s 无输出视为卡死
+            if not r:
+                break
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            try:
+                cfp.write(chunk)
+                cfp.flush()
+            except OSError:
+                break
+            written += len(chunk)
+            if written >= 8 * 1024 * 1024:
+                written = 0
+                try:
+                    if car_writing():
+                        time.sleep(0.25)
+                except Exception:
+                    pass
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        if cfp:
+            try:
+                cfp.close()
+            except Exception:
+                pass
+            cfp = None
+        if not (os.path.isfile(cpart) and os.path.getsize(cpart) > 1024):
+            raise RuntimeError("合成没有产出数据")
+        # remux faststart: 只换封装不重编码, 让文件带 moov 索引 -> 可拖动/可跳转
+        try:
+            _archive_first_wait(limit=120)     # 车机/归档在搬盘时先等, 不在同一块盘上抢 IO
+        except Exception:
+            pass
+        tmp = cfile + ".remux.mp4"
+        ok = False
+        try:
+            r = subprocess.run(
+                ["nice", "-n", "10", FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
+                 "-i", cpart, "-c", "copy", "-movflags", "+faststart", tmp],
+                timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ok = (r.returncode == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 1024)
+        except Exception:
+            ok = False
+        if ok:
+            os.replace(tmp, cfile)
+            # 不能立刻删 .part: 正在跟读这条流的播放器靠它拿字节。
+            # 交给 _comp_cache_cleanup 的 2 分钟规则收尾。
+        else:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            os.replace(cpart, cfile)    # 回退: 保留 fragmented 版, 至少能播
+        dur = 0.0
+        try:
+            dur = float(probe_duration(cfile) or 0.0)
+        except Exception:
+            dur = 0.0
+        size = 0
+        try:
+            size = os.path.getsize(cfile)
+        except OSError:
+            pass
+        _comp_write_meta(cfile, {"offset": round(float(job.get("offset") or 0.0), 3),
+                                 "dur": round(dur, 3), "size": size, "qv": qv,
+                                 "faststart": bool(ok), "n": len(paths), "ts": int(time.time())})
+        job["dur"] = dur
+        job["size"] = size
+        job["faststart"] = bool(ok)
+        job["state"] = "done"
+        try:
+            _comp_cache_cleanup()
+        except Exception:
+            pass
+    except Exception as ex:
+        job["state"] = "error"
+        job["err"] = str(ex)[:200]
+        try:
+            if os.path.isfile(cpart):
+                os.unlink(cpart)
+        except OSError:
+            pass
+    finally:
+        try:
+            if cfp:
+                cfp.close()
+        except Exception:
+            pass
+        if proc is not None:
+            try:
+                with _TRAN_PROCS_LOCK:
+                    _TRAN_PROCS.pop(proc.pid, None)
+            except Exception:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except Exception:
+                        proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
+        try:
+            if logpath:
+                if os.path.isfile(logpath):
+                    if job.get("state") == "error":
+                        with open(logpath, encoding="utf-8", errors="ignore") as fh:
+                            tail = fh.read()[-400:]
+                        if tail.strip():
+                            job["err"] = ((job.get("err") or "") + " | " + tail.strip())[-260:]
+                    os.unlink(logpath)
+        except Exception:
+            pass
+        if COMP_ACTIVE.get("proc") is proc:
+            COMP_ACTIVE["proc"] = None
+            COMP_ACTIVE["key"] = ""
+        USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
 
 
 def _composite_dims(qv):
@@ -21765,7 +22112,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         hdr_only(405)
 
-    def _serve_growing(self, part, final):
+    def _serve_growing(self, part, final, job_key=""):
         """跟发正在写入的合成文件: 多个客户端共用一条编码流, 不额外起 ffmpeg。"""
         deadline = time.time() + 25
         while not (os.path.isfile(part) and os.path.getsize(part) > 0):
@@ -21787,6 +22134,13 @@ class Handler(BaseHTTPRequestHandler):
         idle = time.time()
         try:
             while True:
+                # 合成已结束: 把已有字节补齐就收尾, 不用干等到 45 秒空闲超时
+                if job_key:
+                    st = COMP_JOBS.get(job_key) or {}
+                    if st.get("state") in ("done", "error"):
+                        size = os.path.getsize(part) if os.path.isfile(part) else 0
+                        if size <= pos:
+                            break
                 if os.path.isfile(part):
                     size = os.path.getsize(part)
                     if size > pos:
@@ -21826,9 +22180,11 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _composite_stream(self):
-        """一条 HTTP 响应里持续吐 fMP4; 浏览器用单个 <video> 播, 服务端只跑一个合成进程。"""
+        """把合成任务交给后台队列, 本连接只负责跟读正在写入的 .part。
+        断连只影响跟读者, 合成照跑完并转正成缓存 —— 这就是预缓冲。"""
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         raw = qs.get("p") or []
+        _comp_dbg("enter p=%d q=%s" % (len(raw), (qs.get("q") or ["?"])[0]))
         if not raw or len(raw) > 6:
             self._json({"error": "paths 1..6"}, 400)
             return
@@ -21842,7 +22198,14 @@ class Handler(BaseHTTPRequestHandler):
         qv = (qs.get("q") or ["360p"])[0]
         if qv not in ("360p", "480p", "720p", "1080p", "orig"):
             qv = "360p"
-        # 命中缓存: 直接按 Range 发文件, 不起 ffmpeg
+        # 事件偏移: 前端可传 ?off=, 否则服务端从 event.json 自动算(点开直接跳到事发时刻)
+        off = 0.0
+        try:
+            off = float((qs.get("off") or ["0"])[0] or 0)
+        except ValueError:
+            off = 0.0
+        if off <= 0:
+            off = _event_offset(paths)
         cacheable = qv in ("360p", "480p", "720p") and len(paths) >= 2
         cfile = ""
         if cacheable:
@@ -21858,155 +22221,25 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 serve_file(self, cfile, inline=True)
                 return
-        cpart = (cfile + "." + str(os.getpid()) + ".part") if cfile else ""
-
-        def _cache_open():
-            if not cpart:
-                return None
+        if not cfile:
+            # 不可缓存的档(orig/1080p/单路): 也给个临时落盘名, 走同一队列,
+            # 避免两路 ffmpeg 并行抢硬件; 文件由缓存清理按额度回收。
+            base = COMP_CACHE_DIR if os.path.isdir(COMP_CACHE_DIR) else RUNTIME_DIR
             try:
-                return open(cpart, "wb")
+                os.makedirs(base, exist_ok=True)
             except OSError:
-                return None
-
-        # 同一段 + 同一画质已经有合成在跑: 直接跟着这条流发
-        # (手机+电脑同时看同一段, 不再起第二个编码器, 也不额外吃性能)
-        tail_part = ""
-        with COMPOSITE_LOCK:
-            busy = COMPOSITE_STATE.get("proc")
-            if (cacheable and cfile and COMPOSITE_STATE.get("key") == cfile
-                    and busy and busy.poll() is None and COMPOSITE_STATE.get("part")):
-                tail_part = COMPOSITE_STATE["part"]
-                proc, logpath = None, ""
-            else:
-                old = busy
-                if old and old.poll() is None:
-                    # 切画质/换片段会新建请求, 旧连接先让位;
-                    # 只允许一个硬件合成进程同时跑, 不并行抢编码器。
-                    try:
-                        old.terminate()
-                        old.wait(timeout=2)
-                    except Exception:
-                        try:
-                            old.kill()
-                        except Exception:
-                            pass
-                logf = tempfile.NamedTemporaryFile(prefix="tsf-comp-", suffix=".log", delete=False)
-                logpath = logf.name
-                try:
-                    proc = subprocess.Popen(
-                        car_cpu_prefix() + _composite_cmd(paths, qv),
-                        stdout=subprocess.PIPE, stderr=logf, bufsize=0)
-                except Exception as ex:
-                    logf.close()
-                    self._json({"error": "ffmpeg 启动失败: %s" % ex}, 503)
-                    return
-                COMPOSITE_STATE["proc"] = proc
-                COMPOSITE_STATE["started"] = time.time()
-                COMPOSITE_STATE["key"] = cfile
-                COMPOSITE_STATE["part"] = cpart
-        if tail_part:
-            if self._serve_growing(tail_part, cfile):
-                return
-            self._json({"error": "合成流未就绪"}, 503)
+                pass
+            cfile = os.path.join(base, "stream-%s.mp4" % hashlib.sha1(
+                ("|".join(paths) + "|" + qv).encode()).hexdigest()[:16])
+        cpart = "%s.%d.part" % (cfile, os.getpid())
+        job = _comp_enqueue(paths, qv, cfile, cpart, off)
+        _comp_dbg("enqueue %s state=%s off=%s" % (os.path.basename(cfile), job.get("state"), off))
+        if (job.get("state") == "done" and os.path.isfile(cfile)
+                and os.path.getsize(cfile) > 1024):
+            serve_file(self, cfile, inline=True)
             return
-        cache_done = False
-        cfp = None
-        try:
-            # 首块最多等 30s: 硬件被占/ffmpeg 卡死时不能把请求线程永远挂住
-            r0, _, _ = select.select([proc.stdout], [], [], 30)
-            first = proc.stdout.read(65536) if r0 else b""
-            if not first:
-                try:
-                    proc.wait(timeout=3)
-                except Exception:
-                    pass
-                try:
-                    with open(logpath, encoding="utf-8", errors="ignore") as fh:
-                        tail = fh.read()[-500:]
-                except OSError:
-                    tail = ""
-                self._json({"error": "合成没有输出", "detail": tail.strip()}, 503)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
-            self.wfile.write(first)
-            self.wfile.flush()
-            cfp = _cache_open()          # 边发边写缓存, 下次直接发文件
-            if cfp:
-                try:
-                    cfp.write(first)
-                except OSError:
-                    pass
-            while True:
-                # 60s 没有任何输出视为合成卡死: 断开让前端走回退, 不留挂死线程
-                r, _, _ = select.select([proc.stdout], [], [], 60)
-                if not r:
-                    break
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-                if cfp:
-                    try:
-                        cfp.write(chunk)
-                    except OSError:
-                        pass
-            cache_done = True
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        finally:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=3)
-                    except Exception:
-                        proc.kill()
-                try:
-                    proc.wait(timeout=3)   # 必须回收, 否则断连后会留下 defunct ffmpeg
-                except Exception:
-                    pass
-                if proc.stdout:
-                    try:
-                        proc.stdout.close()
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            try:
-                logf.close()
-            except Exception:
-                pass
-            try:
-                os.unlink(logpath)
-            except OSError:
-                pass
-            if cfp:
-                try:
-                    cfp.close()
-                except Exception:
-                    pass
-            if cpart:
-                if cache_done:
-                    try:
-                        os.replace(cpart, cfile)
-                        _comp_cache_cleanup()
-                    except OSError:
-                        pass
-                else:
-                    try:
-                        os.unlink(cpart)   # 中途断开/失败: 半截文件不能当缓存用
-                    except OSError:
-                        pass
-            with COMPOSITE_LOCK:
-                if COMPOSITE_STATE.get("proc") is proc:
-                    COMPOSITE_STATE["proc"] = None
-
+        if not self._serve_growing(cpart, cfile, cfile):
+            self._json({"error": "合成未就绪, 请稍后重试"}, 503)
 
     def _proxy_settings(self):
         """同源代理到本机 Go 设置网关 (只暴露 /api/app/settings 前缀)。"""
@@ -22318,6 +22551,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"no thumb")
                 return
             serve_file(self, tj, inline=True)
+        elif path == "/api/comp_meta":
+            # 播放器用: 这段是否已合成好、事件发生在第几秒(点开直接跳到事发时刻)
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            paths = []
+            for p in (q.get("p") or [])[:6]:
+                fp = _media_fp(p)
+                if fp:
+                    paths.append(fp)
+            if len(paths) < 2:
+                self._json({"cached": False, "offset": 0.0, "dur": 0.0})
+                return
+            qv = (q.get("q") or ["360p"])[0]
+            if qv not in ("360p", "480p", "720p"):
+                qv = "360p"
+            try:
+                cfile = os.path.join(COMP_CACHE_DIR, _comp_cache_key(paths, qv) + ".mp4")
+            except Exception:
+                cfile = ""
+            meta = _comp_read_meta(cfile) if cfile else {}
+            cached = bool(cfile and os.path.isfile(cfile) and os.path.getsize(cfile) > 1024)
+            self._json({"cached": cached,
+                        "offset": float(meta.get("offset") or 0.0),
+                        "dur": float(meta.get("dur") or 0.0)})
         elif path == "/api/ovthumb":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             fp = ov_thumb(q.get("cat", [""])[0], q.get("name", [""])[0])
@@ -24266,5 +24522,6 @@ if __name__ == "__main__":
     threading.Thread(target=trans_priority_loop, daemon=True).start()  # 归档期间挂起转码
     threading.Thread(target=hw_warm_loop, daemon=True).start()        # 硬解探测后台跑, 不堵接口
     threading.Thread(target=stats_warm_once, daemon=True).start()     # 归档页统计预热
+    threading.Thread(target=_comp_preheat_loop, daemon=True).start() # 哨兵事件自动预合成(打开即播/跳事发点)
     srv.serve_forever()
 
