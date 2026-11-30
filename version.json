@@ -1,7 +1,10 @@
 {
-  "version": "3.2.93",
+  "version": "3.2.94",
   "date": "2026-12-01",
   "notes": [
+    "合成队列改档位优先: 360p/480p 排在 720p/1080p/orig 前面, 打开事件不再被高档任务堵住",
+    "低档插队抢占: 高檔(1080p/orig)跑到一半有人点 360p, 高档立刻让路回队列, 低档重跑(5 秒保护期)",
+    "worker 自愈: 线程异常退出/启动失败会自动重建(之前一拍 worker 死了, 所有合成永远排队 = 点了播不了)",
     "合成缓存清理加保护: 额度被设得比单条产物还小时, 不再把刚产出的文件当场删掉",
     "合成缓存额度改由定时线程每 10 分钟收敛一次(车机在写时跳过), 改额度不必等下一次合成",
     "已实测: 浏览池限 1MB 时只清浏览池, 事件池 6G 完好; 480p/360p 事件产物分池并存",
@@ -14,7 +17,7 @@
     "保留: 目标档变体优先当合成输入, 变体齐全时省一次 4K 硬解"
   ],
   "sha256": {
-    "sentry-viewer.py": "f97777b929536d4f3adda77f56153fae69e7107273c3acd3eb896ad103672b77",
+    "sentry-viewer.py": "d1145539ada6728d01d59de3a8ebafc578b67748d6b4c0a7a8ca9ddd9aa920fb",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -33,5 +36,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "D0ETQAHvee9e5FKeSWy5AsXIffwnfDQXy2gGfvn33Fq/3mbxMst+1MmTSEwNNV+eAIdstJVd+EtNVi0xh885DQ=="
+  "sig": "tW9nMR3wepLEFmw38BhV4O/dMwO/1TEDfgLlke0z20cD7oSi+H09t4mTV9gkiHxuO07E2rpWYLFjc8SROb6CAw=="
 }

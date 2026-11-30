@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.93"
+APP_VERSION = "3.2.94"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -21303,11 +21303,14 @@ def comp_cache_sweep_loop():
 # 生产线程串行跑(同时只有一个硬件编码器), 结果写 .part, 完成后 remux faststart 转正;
 # 每个客户端只是"跟读 .part", 所以关掉页面/断网都不会浪费已经跑了一半的合成。
 LAST_Q = {"q": "360p"}      # 最近一次播放用的档位; 事件预热照这个档做, 别永远 360p
+# 档位优先级: 低档先跑。手机上默认点 360p, 不能排在别人点的 1080p/orig 后面干等。
+COMP_PRIO = {"360p": 0, "480p": 1, "720p": 2, "1080p": 3, "orig": 4}
+COMP_SEQ = [0]
 COMP_JOBS = {}              # key(cfile) -> job dict
-COMP_QUEUE = []
+COMP_QUEUE = []             # [(prio, seq, key)] 升序, 低档+先到先跑
 COMP_QCOND = threading.Condition()
-COMP_ACTIVE = {"key": "", "proc": None, "since": 0.0}
-COMP_WORKER = {"started": False}
+COMP_ACTIVE = {"key": "", "proc": None, "since": 0.0, "prio": 2}
+COMP_WORKER = {"started": False, "thread": None}
 COMP_WORKER_LOCK = threading.Lock()
 
 
@@ -21371,17 +21374,54 @@ def _event_offset(paths):
     return 0.0
 
 
+class _CompPreempted(BaseException):
+    """合成被更低档位的请求打断(1080p 跑到一半, 有人点了 360p)。
+    继承 BaseException 是故意的: _comp_produce 里的 except Exception 不能把它当错误处理,
+    否则会删掉 .part 并标 error, 任务就丢了。"""
+
+
+def _comp_prio(qv):
+    return COMP_PRIO.get(qv, 2)
+
+
 def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0):
-    """登记一个合成任务; 同 key 已在队列/在跑就直接复用, 不重复起进程。"""
+    """登记一个合成任务; 同 key 已在队列/在跑就直接复用。
+
+    低档插队(360p/480p 优先于 720p/1080p/orig); 队列里已有高档在跑超过 5 秒,
+    直接被低档请求打断让它让路 —— 手机上打开一个事件要秒播, 不能等在 1080p 后面。
+    """
     with COMP_QCOND:
         job = COMP_JOBS.get(cfile)
         if job and job.get("state") in ("queued", "running"):
+            # 自愈: job 说在排队, 但队列里没有(极端情况下 append 与 pop 竞争丢了), 补回去
+            if job.get("state") == "queued" and not any(k == cfile for _, _, k in COMP_QUEUE):
+                COMP_SEQ[0] += 1
+                COMP_QUEUE.append((job.get("prio", 2), COMP_SEQ[0], cfile))
+                COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
+                COMP_QCOND.notify_all()
+                _comp_ensure_worker()
             return job
         job = {"key": cfile, "state": "queued", "paths": list(paths), "qv": qv,
                "cfile": cfile, "part": cpart, "offset": float(offset or 0.0),
-               "dur": 0.0, "size": 0, "err": "", "faststart": False, "ts": time.time()}
+               "dur": 0.0, "size": 0, "err": "", "faststart": False, "ts": time.time(),
+               "prio": _comp_prio(qv), "preempted": False}
         COMP_JOBS[cfile] = job
-        COMP_QUEUE.append(cfile)
+        COMP_SEQ[0] += 1
+        COMP_QUEUE.append((job["prio"], COMP_SEQ[0], cfile))
+        COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
+        act = COMP_JOBS.get(COMP_ACTIVE.get("key") or "")
+        if (act and act.get("state") == "running" and act.get("prio", 2) > job["prio"]
+                and time.time() - float(COMP_ACTIVE.get("since") or 0) > 5):
+            act["preempted"] = True
+            p = COMP_ACTIVE.get("proc")
+            if p is not None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+            _comp_dbg("preempt %s(q=%s) by %s(q=%s)" % (
+                os.path.basename(act.get("cfile") or ""), act.get("qv"),
+                os.path.basename(cfile), qv))
         COMP_QCOND.notify_all()
         _comp_ensure_worker()
         return job
@@ -21389,28 +21429,57 @@ def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0):
 
 def _comp_ensure_worker():
     with COMP_WORKER_LOCK:
-        if COMP_WORKER["started"]:
+        th = COMP_WORKER.get("thread")
+        if th is not None and th.is_alive():
             return
-        COMP_WORKER["started"] = True
-        threading.Thread(target=_comp_worker, name="tsf-comp-worker", daemon=True).start()
+        # 线程不在(首次 / 上次异常退出 / start 失败) -> 重建, 不能只信 started 标记,
+        # 否则线程一死所有合成请求就永远排在队列里出不来(播放器表现为"点了播不了")。
+        try:
+            th = threading.Thread(target=_comp_worker, name="tsf-comp-worker", daemon=True)
+            th.start()
+            COMP_WORKER["thread"] = th
+            COMP_WORKER["started"] = True
+        except Exception as ex:
+            COMP_WORKER["thread"] = None
+            COMP_WORKER["started"] = False
+            _comp_dbg("worker start failed: %s" % ex)
 
 
 def _comp_worker():
     while True:
-        with COMP_QCOND:
-            while not COMP_QUEUE:
-                COMP_QCOND.wait()
-            key = COMP_QUEUE.pop(0)
-            job = COMP_JOBS.get(key)
-            if not job or job.get("state") != "queued":
-                continue
-            job["state"] = "running"
+        job = None
+        try:
+            with COMP_QCOND:
+                while not COMP_QUEUE:
+                    COMP_QCOND.wait()
+                prio, seq, key = COMP_QUEUE.pop(0)
+                job = COMP_JOBS.get(key)
+                if not job or job.get("state") != "queued":
+                    continue
+                job["state"] = "running"
+                COMP_ACTIVE["prio"] = job.get("prio", 2)
+        except BaseException:
+            # 连 wait/出队都出错也不能让线程死掉: 死了就再也没有任务能被取走
+            continue
         try:
             _comp_produce(job)
-        except Exception as ex:
-            job["state"] = "error"
-            job["err"] = str(ex)[:200]
-            _comp_dbg("worker error %s: %s" % (os.path.basename(job.get("cfile") or ""), ex))
+        except _CompPreempted:
+            # 被低档打断: 任务放回队列重跑, .part 留着(下次覆盖写)
+            with COMP_QCOND:
+                job["state"] = "queued"
+                job["preempted"] = False
+                COMP_SEQ[0] += 1
+                COMP_QUEUE.append((job.get("prio", 2), COMP_SEQ[0], job["key"]))
+                COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
+                COMP_QCOND.notify_all()
+            _comp_dbg("requeue %s after preempt" % os.path.basename(job.get("cfile") or ""))
+        except BaseException as ex:
+            try:
+                job["state"] = "error"
+                job["err"] = str(ex)[:200]
+                _comp_dbg("worker error %s: %s" % (os.path.basename(job.get("cfile") or ""), ex))
+            except Exception:
+                pass
             try:
                 if job.get("part") and os.path.isfile(job["part"]):
                     os.unlink(job["part"])
@@ -21532,6 +21601,9 @@ def _comp_produce(job):
             except Exception:
                 pass
             cfp = None
+        if job.get("preempted"):
+            # 被更低档位打断: .part 留着, 让 worker 把任务放回队列重跑
+            raise _CompPreempted("preempted")
         if not (os.path.isfile(cpart) and os.path.getsize(cpart) > 1024):
             raise RuntimeError("合成没有产出数据")
         # remux faststart: 只换封装不重编码, 让文件带 moov 索引 -> 可拖动/可跳转
