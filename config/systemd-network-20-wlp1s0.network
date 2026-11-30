@@ -1,7 +1,0 @@
-# /etc/systemd/network/20-wlp1s0.network
-[Match]
-Name=wlp1s0
-
-[Network]
-DHCP=yes
-IPv6AcceptRA=yes

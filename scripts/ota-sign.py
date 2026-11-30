@@ -17,22 +17,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-_SIDECARS_COMMON = [
-    "scripts/tesla-sync.sh",
-    "scripts/usb-selfheal.sh",
+# 与 sentry-viewer.py 的 OTA_SIDECARS 一一对应; 本仓库只服务 SY910
+SIDECARS = [
     "tesla-live-sync.py",
-]
-_SIDECARS_ROCK3A = [
     "scripts/tesla-gadget.sh",
     "scripts/tesla-img.sh",
     "scripts/tsf-check.sh",
     "scripts/tsf-ap.sh",
-]
-_SIDECARS_SY910 = [
-    "scripts/tesla-gadget-sy910.sh",
-    "scripts/tesla-img-sy910.sh",
-    "scripts/tsf-check-sy910.sh",
-    "scripts/tsf-ap-sy910.sh",
     "scripts/tsf-find-disk.sh",
     "scripts/tsf-mount.sh",
     "scripts/tsf-hotplug.sh",
@@ -46,8 +37,6 @@ _SIDECARS_SY910 = [
     "scripts/powerkey.py",
     "scripts/tsf-config.py",
 ]
-# 与 sentry-viewer.py 的 OTA_SIDECARS 一一对应; 本仓库默认 SY910
-SIDECARS = _SIDECARS_COMMON + _SIDECARS_SY910
 
 
 def payload(j):
@@ -61,8 +50,8 @@ def main():
                     help="Ed25519 私钥 PEM（不要提交到仓库）")
     ap.add_argument("--manifest", default=str(ROOT / "version.json"))
     ap.add_argument("--version", default="")
-    ap.add_argument("--platform", default="sy910", choices=["sy910", "rock3a", "both"],
-                    help="清单覆盖的机型 (默认 sy910)")
+    ap.add_argument("--platform", default="sy910", choices=["sy910"],
+                    help="保留兼容参数; 本仓库只服务 SY910")
     args = ap.parse_args()
     if not args.key or not os.path.isfile(args.key):
         print("缺少私钥: 用 --key 或 TSF_OTA_SIGN_KEY 指定 Ed25519 私钥 PEM", file=sys.stderr)
@@ -71,12 +60,7 @@ def main():
     j = json.loads(mf.read_text(encoding="utf-8"))
     if args.version:
         j["version"] = args.version
-    if args.platform == "rock3a":
-        sidecars = _SIDECARS_COMMON + _SIDECARS_ROCK3A
-    elif args.platform == "both":
-        sidecars = _SIDECARS_COMMON + _SIDECARS_ROCK3A + _SIDECARS_SY910
-    else:
-        sidecars = _SIDECARS_COMMON + _SIDECARS_SY910
+    sidecars = SIDECARS
     hashes = {}
     for rel in ["sentry-viewer.py"] + sidecars:
         p = ROOT / rel

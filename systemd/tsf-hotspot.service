@@ -1,13 +1,17 @@
 [Unit]
-Description=TSL Sentry personal hotspot (hostapd+dnsmasq+NAT)
-After=network-online.target
-Wants=network-online.target
+Description=SY910 WiFi hotspot (hostapd + dnsmasq, 外置 USB 网卡)
+After=network.target mnt-tesla.service
+Wants=network.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh /opt/tesla-sentry/tsf-ap.sh up
-ExecStop=/bin/sh /opt/tesla-sentry/tsf-ap.sh down
+# 没插外置网卡就不启动: 否则 oneshot + RemainAfterExit 会一直显示 active 空转
+ExecCondition=/bin/sh -c "ls /sys/class/net/wlx* >/dev/null 2>&1"
+ExecStart=/opt/tesla-sentry/tsf-hotspot.sh start
+ExecStop=/opt/tesla-sentry/tsf-hotspot.sh stop
+TimeoutStartSec=60
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

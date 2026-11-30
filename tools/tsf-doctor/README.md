@@ -13,7 +13,7 @@ tslbox 的只读体检工具。它是独立二进制，不写业务文件、不�
 - `/api/ver`、`/api/live`、`/api/storage/status`、`/api/events`、`/api/events_meta`、`/api/settings`
 - 媒体 `HEAD` 的 `Content-Length` 数量、`Range` 206、缩略图 200
 
-## 交叉编译（Windows → ROCK 3A arm64）
+## 交叉编译（Windows → SY910 arm64）
 
 ```powershell
 $env:GOOS = "linux"

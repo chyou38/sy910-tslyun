@@ -13,7 +13,9 @@
 #
 # 可用环境变量覆盖: TSF_IMG / TSF_GADGET / TSF_LOOP / TSF_MNT
 
-LOSETUP="${TSF_LOSETUP:-losetup}"
+BB=/opt/mu300/busybox-bin
+LOSETUP=$BB/losetup
+[ -x "$LOSETUP" ] || LOSETUP=losetup
 
 find_gadget() {
     for d in /sys/kernel/config/usb_gadget/*/; do

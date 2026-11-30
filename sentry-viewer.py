@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TSL 哨兵视频查看器 - 单文件, 纯标准库, 无依赖
 功能: 多路播放器(4路/6路自适应) / 时间线 / 皮肤上传 / 锁车语音上传(经归档同步写入车机U盘)
-访问: http://<rock3a-ip>/
+访问: http://<sy910-ip>/
 """
 import base64
 import datetime
@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.82"
+APP_VERSION = "3.2.83"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -618,39 +618,13 @@ def _write_each(paths, data):
 
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
 # 旧版 OTA 只替换 sentry-viewer.py, 导致改了归档/同步脚本后老设备点"更新"永远不生效。
-def _is_sy910():
-    """SY910 = RK3528 板 (机型串含 RK3528/SY910); 兜底看 mu300 工具集是否存在。"""
-    try:
-        with open("/proc/device-tree/model", "rb") as f:
-            m = f.read().replace(b"\x00", b"").decode("utf-8", "replace")
-    except OSError:
-        m = ""
-    if "RK3528" in m or "SY910" in m:
-        return True
-    if m and "ROCK 3A" in m:
-        return False
-    return os.path.isdir("/opt/mu300")
-
-
-# 两平台共用
-_OTA_SIDECARS_COMMON = (
-    ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
-    ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
+# 本仓库只服务 SY910: 仓库里的 scripts/<name> 与设备上的 <name> 一一对应
+OTA_SIDECARS = (
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
-)
-# ROCK 3A (RK3568)
-_OTA_SIDECARS_ROCK3A = (
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-ap.sh", "tsf-ap.sh", b"#!/bin/sh", 500),
-)
-# SY910 (RK3528): 变体脚本 + 专有组件; 设备上的文件名不带 -sy910
-_OTA_SIDECARS_SY910 = (
-    ("scripts/tesla-gadget-sy910.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
-    ("scripts/tesla-img-sy910.sh", "tesla-img.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-check-sy910.sh", "tsf-check.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-ap-sy910.sh", "tsf-ap.sh", b"#!/bin/sh", 1000),
+    ("scripts/tsf-ap.sh", "tsf-ap.sh", b"#!/bin/sh", 1000),
     ("scripts/tsf-find-disk.sh", "tsf-find-disk.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-mount.sh", "tsf-mount.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-hotplug.sh", "tsf-hotplug.sh", b"#!/bin/sh", 1000),
@@ -665,7 +639,6 @@ _OTA_SIDECARS_SY910 = (
     ("scripts/tsf-config.py", "tsf-config.py", b"import ", 5000),
 )
 # tsf-wifi-reginit.sh 落在 /usr/local/sbin, 不属安装目录, 不参与 OTA 覆盖
-OTA_SIDECARS = _OTA_SIDECARS_COMMON + (_OTA_SIDECARS_SY910 if _is_sy910() else _OTA_SIDECARS_ROCK3A)
 
 
 def _ota_restart_live():
@@ -10839,7 +10812,7 @@ def usb_img_age():
         return -1
 
 
-# ---------- 风扇温控 (ROCK 3A pwm8 m0) ----------
+# ---------- 风扇温控 (pwm8 m0, 仅带风扇的硬件) ----------
 FAN_CONF = "/etc/default/pwm-fan"
 FAN_PWM_GLOB = "/sys/devices/platform/fe6f0000.pwm/pwm/pwmchip*/pwm0"  # mainline 裸 PWM (旧 Armbian)
 FAN_HWMON_GLOB = "/sys/class/hwmon/hwmon*"                             # BSP pwm-fan 驱动
@@ -11913,8 +11886,8 @@ def _ap_conf():
 
 
 # ---------- SY910 原生 AP 兼容 ----------
-# SY910 的 tsf-ap.sh 直接复用 wlan0，配置在 ap.json；ROCK 3A 的
-# /etc/tsf-ap.conf + tsf-hotspot.service 不适用，这里用开关隔离。
+# SY910 的 tsf-ap.sh 直接复用 wlan0，配置在 ap.json；旧式
+# /etc/tsf-ap.conf + tsf-hotspot.service 走另一条路径，用开关隔离。
 AP_LEGACY = os.environ.get("TSF_AP_LEGACY", "0").strip().lower() in ("1", "true", "yes", "on")
 AP_JSON = os.path.join(RUNTIME_DIR, "ap.json")
 AP_SCRIPT = os.path.join(RUNTIME_DIR, "tsf-ap.sh")
@@ -15078,7 +15051,7 @@ def _thumb_stats():
 # 源可為 1280x960(4:3) 或新硬體 2896x1876/1448x938(≈1.54:1)。固定目標碼率: 公網上行慢, CRF 碼率不可控會傳不完。
 # 縮放必须 force_divisible_by=2: 非 4:3 源按比例縮到 640 寬時高為 415(奇數), libx264 yuv420p 會直接報錯,
 # 導致 480p/360p 轉碼永遠失敗、播放器只能一直發 7Mbps 原畫(遠端必卡)。實測見 docs。
-# RK3568 4xA55 實測: 軟解+縮放+編碼 比 rkvdec 硬解+管道搬運更快(硬解全分辨率 NV12 過管道 sys 開銷大),
+# 本机整机实测: 軟解+縮放+編碼 比 rkvdec 硬解+管道搬運更快(硬解全分辨率 NV12 過管道 sys 開銷大),
 # 故遠端檔位走軟解; 縮放用 bilinear 比 lanczos 快 ~23%(60s 前視 80s->62s), 畫質差異在 500kbps 預覽下可忽略。
 RES_SCALE = {"360p": (480, 360, 600), "480p": (640, 480, 900), "720p": (960, 720, 1500),
              "1080p": (1440, 1080, 2600)}  # 宽,高,kbps (等比缩放到框内)
@@ -15106,7 +15079,7 @@ PREVIEW_HOT = {}               # 最近正在被点播的预缓冲路径 -> 最�
 _PREVIEW_CLEAN_LAST = {"t": 0.0}  # 预缓冲全量扫描节流, 避免每 15 秒翻 2000+ 个文件
 VPU_TRANSCODE = os.environ.get("TSF_VPU_TRANSCODE", os.path.join(RUNTIME_DIR, "tsf-vpu-transcode.sh"))
 # 目录延迟到 ensure_dirs() 且确认外接盘已挂载后创建, 避免模块加载时写入系统盘。
-# 并发上限保持 3 (不是越高越好): RK3568 只有一路硬编实例, 实测单路 720p 7.5s,
+# 并发上限保持 3 (不是越高越好): 本机只有一路硬编实例, 实测单路 720p 7.5s,
 # 4 路同时跑每路都拖到 48s、总吞吐反而下降, 排队(3 槽)比全放开更快; 内存也只在排队时可控。
 # 并发槽位: 2026-11-25 在盒子上实测 (58s 原片 @720p 硬转):
 #   1 路 27.9s / 2 路并行 38.2s / 3 路并行 38.6s / 4 路 48.2s / 6 路 49.8s (20s 片) / 8 路 58s (20s 片)
@@ -21196,7 +21169,7 @@ def _comp_cache_cleanup():
 
 
 def _composite_dims(qv):
-    """合成画面的单格尺寸; 6 路也不超过 1920x960, 免得 RK3568 同时解 6 路 720p 再编大画面。"""
+    """合成画面的单格尺寸; 6 路也不超过 1920x960, 免得同时解 6 路 720p 再编大画面。"""
     if qv in ("360p",):
         return 480, 360
     return 640, 480

@@ -1,7 +1,0 @@
-[Unit]
-Description=TSL Sentry hotspot auto policy
-After=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/sh /opt/tesla-sentry/ap-policy.sh

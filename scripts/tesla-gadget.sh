@@ -13,6 +13,30 @@
 : "${TSF_IMG:=$TSF_DIR/teslacam.img}"
 : "${TSF_LOG_DIR:=$TSF_DIR}"
 IMG="$TSF_IMG"
+# backing 解析: 显式镜像文件优先; 直挂模式按 exFAT 容量找实际盘;
+# 最后才兜底当前 /mnt/tesla 挂载点。不依赖卷标、UUID 或固定盘符。
+resolve_img() {
+    # 1) 显式配置的普通镜像文件仍可用；软链（如 tslacam.dev）不作为盘名绑定，
+    #    因为盘符 sda→sdb 后软链可能过期。
+    if [ -n "$TSF_IMG" ] && [ "$TSF_IMG" != "AUTO" ] && [ -e "$TSF_IMG" ] && [ ! -L "$TSF_IMG" ]; then
+        readlink -f "$TSF_IMG"; return 0
+    fi
+    # 兼容镜像模式：软链指向普通文件仍可用；软链指向块设备则视为旧盘符，跳过。
+    if [ -L "$TSF_IMG" ]; then
+        tgt=$(readlink -f "$TSF_IMG" 2>/dev/null)
+        if [ -n "$tgt" ] && [ -f "$tgt" ]; then echo "$tgt"; return 0; fi
+    fi
+    # 2) 通用 U 盘：按 exFAT 容量自动找，不依赖卷标/UUID/软链。
+    #    先于 findmnt 使用，避免 /mnt/tesla 还挂着一个已经换掉的旧盘。
+    if [ -x "$TSF_DIR/tsf-find-disk.sh" ]; then
+        found=$(sh "$TSF_DIR/tsf-find-disk.sh" 2>/dev/null)
+        if [ -n "$found" ] && [ -b "$found" ]; then echo "$found"; return 0; fi
+    fi
+    # 3) 兜底：当前 /mnt/tesla 实际挂载的块设备。
+    src=$(findmnt -n -o SOURCE /mnt/tesla 2>/dev/null)
+    if [ -n "$src" ] && [ -b "$src" ]; then readlink -f "$src"; return 0; fi
+    return 1
+}
 LOG="$TSF_LOG_DIR/tesla-gadget.log"
 CONF_NAME="${TSF_GADGET_CONFIG:-c.1}"
 
@@ -27,31 +51,7 @@ find_gadget() {
     return 1
 }
 
-ensure_gadget() {
-    # configfs 重启后必然清空: ROCK 3A 等设备没有预建 gadget 时自动创建。
-    mkdir -p /sys/kernel/config
-    mountpoint -q /sys/kernel/config 2>/dev/null || mount -t configfs none /sys/kernel/config 2>/dev/null || true
-    [ -d /sys/kernel/config/usb_gadget ] || modprobe libcomposite 2>/dev/null || true
-    [ -d /sys/kernel/config/usb_gadget ] || return 1
-    G="${TSF_GADGET:-/sys/kernel/config/usb_gadget/g1}"
-    mkdir -p "$G/strings/0x409" "$G/configs/$CONF_NAME/strings/0x409" || return 1
-    SERIAL="${TSF_USB_SERIAL:-$(cut -c1-16 /etc/machine-id 2>/dev/null)}"
-    [ -n "$SERIAL" ] || SERIAL="TSF3A0001"
-    printf '%s' "${TSF_USB_VID:-0x0525}" > "$G/idVendor"
-    printf '%s' "${TSF_USB_PID:-0xa4a5}" > "$G/idProduct"
-    printf '%s' "0x0200" > "$G/bcdUSB"
-    printf '%s' "0x0100" > "$G/bcdDevice"
-    printf '%s' "$SERIAL" > "$G/strings/0x409/serialnumber"
-    printf '%s' "TSL Sentry" > "$G/strings/0x409/manufacturer"
-    printf '%s' "TeslaCam Virtual USB" > "$G/strings/0x409/product"
-    printf '%s' "TSL Sentry Storage" > "$G/configs/$CONF_NAME/strings/0x409/configuration"
-    printf '%s' "250" > "$G/configs/$CONF_NAME/MaxPower"
-}
-
-if ! GADGET=$(find_gadget); then
-    ensure_gadget || { echo "ERROR: 无法创建 USB gadget (libcomposite/configfs)"; exit 1; }
-    GADGET=$(find_gadget) || { echo "ERROR: USB gadget 创建后仍不可用"; exit 1; }
-fi
+GADGET=$(find_gadget) || { echo "ERROR: 找不到 USB gadget (configfs 未挂载?)"; exit 1; }
 UDC=$(ls /sys/class/udc/ 2>/dev/null | head -1)
 [ -z "$UDC" ] && { echo "ERROR: 没有 USB Device 控制器 (UDC)"; exit 1; }
 
@@ -65,46 +65,44 @@ state() { cat "/sys/class/udc/$UDC/state" 2>/dev/null; }
 bind()   { echo "$UDC" > "$GADGET/UDC"; }
 unbind() { echo "" > "$GADGET/UDC"; }
 
+# UDC unbind/rebind 会重建 usb0，静态 IP 会被清空；每次 bind 后必须补回，
+# 并让 DHCP 服务重新解析新的 ifindex。否则 Mac 会落到 169.254。
+usb0_up() {
+    i=0
+    while [ $i -lt 30 ]; do
+        ip link show usb0 >/dev/null 2>&1 && break
+        i=$((i + 1)); sleep 1
+    done
+    ip link set usb0 up 2>/dev/null || true
+    ip addr replace 10.10.10.2/24 dev usb0 2>/dev/null || true
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl restart usb0-dhcpd >/dev/null 2>&1 || true
+    fi
+}
+
 status() {
+    IMG=$(resolve_img 2>/dev/null) || IMG="$TSF_IMG"
     echo "gadget : $GADGET (config=$CONF_NAME)"
     echo "udc    : $UDC  state=$(state)"
     echo "lun    : $(cat "$FUNC_DIR/lun.0/file" 2>/dev/null || echo '未挂载')"
-    if [ -f "$IMG" ]; then
-        echo "image  : $IMG ($(du -sh "$IMG" 2>/dev/null | cut -f1) 实际占用)"
+    if [ -b "$IMG" ]; then
+        sz=$(cat "/sys/class/block/$(basename "$(readlink -f "$IMG")")/size" 2>/dev/null)
+        echo "image  : $IMG (block device, $(( ${sz:-0} / 2097152 )) GiB)"
     else
-        echo "image  : 未创建 ($IMG) — 请在网页首页配置存储"
+        echo "image  : $IMG ($(du -sh "$IMG" 2>/dev/null | cut -f1) 实际占用)"
     fi
     echo "--- gadget 功能 ---"
     ls "$GADGET/configs/$CONF_NAME/" 2>/dev/null | grep -v '^max_speed$'
 }
 
 do_on() {
-    # 首次部署不预建镜像: 服务先保持等待, 等用户在网页里选择硬盘并创建后再导出。
-    [ -f "$IMG" ] || { echo "WAIT: 虚拟U盘未创建: $IMG (请在网页首页配置存储)"; exit 0; }
+    # 开机时盘还没枚举出来不算服务失败：先空转，hotplug 会在盘出现后重建。
+    IMG=$(resolve_img) || { echo "WAIT-DISK: 还没有可用的车机盘"; exit 0; }
+    [ -b "$IMG" ] || [ -f "$IMG" ] || { echo "WAIT-DISK: 设备暂不可用: $IMG"; exit 0; }
     if [ -e "$FUNC_DIR" ] && [ "$(cat "$FUNC_DIR/lun.0/file" 2>/dev/null)" = "$IMG" ]; then
-        # 功能已存在但 UDC 可能因重启/同步处于解绑状态, 必要时只恢复绑定。
-        [ "$(cat "$GADGET/UDC" 2>/dev/null)" = "$UDC" ] || { bind; sleep 1; }
+        usb0_up
         echo "ALREADY-ON"; exit 0
     fi
-
-    # 功能已存在、只是 LUN 被主机 eject(介质为空)或指向别的文件:
-    # 热换介质, 绝不 unbind 整个 gadget —— unbind 会把 ncm 网卡和 ACM 串口一起摘掉,
-    # 主机侧看到的是"整台设备重新插拔", 就是 dmesg 里成对出现的 device reset。
-    if [ -e "$FUNC_DIR" ]; then
-        cur="$(cat "$FUNC_DIR/lun.0/file" 2>/dev/null)"
-        log "=== ON(hot): lun '${cur:-empty}' -> $IMG (no rebind) ==="
-        if [ -n "$cur" ] && [ "$cur" != "$IMG" ]; then
-            echo 1 > "$FUNC_DIR/lun.0/forced_eject" 2>/dev/null || true
-        fi
-        if echo "$IMG" > "$FUNC_DIR/lun.0/file" 2>/dev/null; then
-            st=$(state)
-            log "state after hot switch: $st"
-            echo "TESLA-GADGET-ON-HOT (state=$st)"
-            exit 0
-        fi
-        log "hot switch rejected (host locked medium?), fallback to rebind"
-    fi
-
     log "=== ON: exporting $IMG ==="
     unbind; sleep 1
 
@@ -114,33 +112,37 @@ do_on() {
     # 链接已存在(含悬空链接)时不要再 ln, configfs 下会报 Operation not permitted
     if [ ! -L "$LINK" ] && [ ! -e "$LINK" ]; then ln -sf "$FUNC_DIR" "$LINK"; fi
 
-    if ! bind; then
-        log "UDC BIND WRITE FAILED"
-        echo "ERROR: UDC 绑定写入失败: $UDC"; exit 1
-    fi
-    sleep 1
+    bind; sleep 3
+    usb0_up
     st=$(state)
     log "state after bind: $st"
-    # 未插车机/电脑时 not attached 是正常等待状态, 不能据此删除功能或判服务失败。
+    # 原版只认 configured / addressed —— 那是写在"设备已插在车机上"的前提下的。
+    # SY910 这种可以脱离车机调试的板子, 没插主机会停在 not attached / powered,
+    # 绑定其实是成功的, 不能因此回滚。真正失败时 state 为空或报错。
     case "$st" in
-        configured|addressed|suspended)
-            echo "TESLA-GADGET-ON (state=$st)" ;;
-        "not attached")
-            echo "TESLA-GADGET-ON (waiting for USB host)" ;;
+        configured|addressed|powered|attached|default|"not attached")
+            : ;;
         *)
-            log "host state not ready: $st (gadget remains bound)"
-            echo "TESLA-GADGET-ON (state=$st)" ;;
+            log "BIND FAILED, rolling back"
+            unbind 2>/dev/null
+            rm -f "$LINK" 2>/dev/null
+            rmdir "$FUNC_DIR" 2>/dev/null
+            sleep 1
+            bind; sleep 2
+            usb0_up
+            echo "ERROR: 绑定失败已回滚, state=$(state)"; exit 1
+            ;;
     esac
+    echo "TESLA-GADGET-ON (state=$st)"
 }
 
 do_off() {
-    log "=== OFF: removing mass_storage (hot) ==="
-    if [ ! -e "$FUNC_DIR" ]; then echo "ALREADY-OFF"; exit 0; fi
-    # 热摘: 先清 LUN 让主机看到介质移除, 再删链接/目录; 不再 unbind 整个 gadget,
-    # 否则网卡和串口会跟着断一次。
-    echo "" > "$FUNC_DIR/lun.0/file" 2>/dev/null || true
+    log "=== OFF: removing mass_storage ==="
+    unbind; sleep 1
     rm -f "$LINK" 2>/dev/null
-    rmdir "$FUNC_DIR" 2>/dev/null || true
+    rmdir "$FUNC_DIR" 2>/dev/null
+    bind; sleep 2
+    usb0_up
     log "state: $(state)"
     echo "TESLA-GADGET-OFF (state=$(state))"
 }
@@ -148,6 +150,7 @@ do_off() {
 # 只重新绑定 UDC (镜像管理模式结束后用)
 do_restore() {
     bind; sleep 2
+    usb0_up
     log "restore bind, state=$(state)"
     echo "RESTORED (state=$(state))"
 }

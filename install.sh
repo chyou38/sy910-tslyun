@@ -1,10 +1,10 @@
 #!/bin/sh
-# TSL Sentry Box (ROCK 3A) - 一键安装脚本
+# TSL哨兵云 (SY910 / RK3528) - 一键安装脚本
 # 用法: sudo ./install.sh [选项]
 #   --size GB        可选: 安装时预先创建虚拟U盘镜像; 不填则装完后到网页选择硬盘创建
 #   --port PORT      网页端口, 默认 80
-#   --archive DIR    归档区路径, 默认 /archive; BSP 单盘建议 /mnt/tsf-storage/tsf-data/archive
-#   --cache DIR      缓存目录, 默认 <安装目录>/cache; BSP 建议 /mnt/tsf-storage/tsf-data/cache
+#   --archive DIR    归档区路径, 默认 /archive; 单盘建议 /mnt/tsf-storage/tsf-data/archive
+#   --cache DIR      缓存目录, 默认 <安装目录>/cache; 单盘建议 /mnt/tsf-storage/tsf-data/cache
 #   --dir DIR        安装目录, 默认 /opt/tesla-sentry
 #   --mdns NAME      mDNS 主机名 (默认 tsl, 即 http://tsl.local)
 #   -h, --help       显示帮助
@@ -61,13 +61,11 @@ SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 [ -f "$SRC_DIR/sentry-viewer.py" ] || die "找不到 sentry-viewer.py, 请在项目根目录运行"
 
 MODEL=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null || true)
-# 机型决定脚本/服务清单: ROCK 3A (RK3568) 与 SY910 (RK3528) 各一套, 互不覆盖文件
 case "$MODEL" in
-    *"ROCK 3A"*)        PLATFORM=rock3a ;;
-    *RK3528*|*SY910*)   PLATFORM=sy910 ;;
-    *) die "本脚本仅适配 Radxa ROCK 3A (RK3568) 与 SY910 (RK3528), 当前主板: ${MODEL:-未知}" ;;
+    *RK3528*|*SY910*) ;;
+    *) die "本脚本仅适配 SY910 (RK3528), 当前主板: ${MODEL:-未知}" ;;
 esac
-say "机型: ${MODEL:-未知} (PLATFORM=$PLATFORM)"
+say "机型: ${MODEL:-未知} (SY910 / RK3528)"
 
 PYTHON=$(command -v python3 || true)
 [ -n "$PYTHON" ] || die "需要 python3 (apt install python3)"
@@ -115,73 +113,46 @@ if [ -n "$SIZE_GB" ] && [ "$FREE_MB" != "?" ]; then
     fi
 fi
 
-# 缓存目录 (缩略图/遥测/合成临时文件/预缓冲): 默认安装目录, BSP 建议放数据盘
+# 缓存目录 (缩略图/遥测/合成临时文件/预缓冲): 默认安装目录, 建议放数据盘
 mkdir -p "$CACHE_DIR/thumbs" "$CACHE_DIR/tel-cache" 2>/dev/null || true
 
 # ---------------- 0.5 ffmpeg-rockchip (硬解 / 硬编 / RGA 缩放) ----------------
-# 系统自带的 debian ffmpeg 没有 rkmpp: 缩略图、水印导出、多路合成都会退回软件, 慢几倍。
-# 仓库自带 BSP 预编译包 dist/rkmpp/(rkmpp-bin.tar.gz + install-rkmpp.sh, 约 21MB)。
-FFMPEG=/opt/rkmpp/bin/ffmpeg
-FFPROBE=/opt/rkmpp/bin/ffprobe
-RKMPP_SH="$SRC_DIR/dist/rkmpp/install-rkmpp.sh"
-RKMPP_PKG="$SRC_DIR/dist/rkmpp/rkmpp-bin.tar.gz"
-if [ -x "$FFMPEG" ]; then
-    say "ffmpeg-rockchip 已安装: $FFMPEG"
-elif [ -f "$RKMPP_SH" ] && [ -f "$RKMPP_PKG" ]; then
-    say "安装 ffmpeg-rockchip (H.264/H.265 硬解 + h264_rkmpp 硬编 + scale_rkrga) ..."
-    # install-rkmpp.sh 自己解包/查依赖/软链 /usr/bin 与 /usr/local/bin/写 TSF_FFMPEG;
-    # 失败只警告, 回退系统 ffmpeg, 不阻断安装
-    if sh "$RKMPP_SH" -y; then
-        say "ffmpeg-rockchip 已可用 ($($FFMPEG -version 2>/dev/null | head -1))"
-    else
-        echo "  [警告] ffmpeg-rockchip 安装未完成, 退回系统 ffmpeg (功能在, 但没有硬解硬编)"
-        FFMPEG="$(command -v ffmpeg 2>/dev/null || true)"
-        FFPROBE="$(command -v ffprobe 2>/dev/null || true)"
+# 设备自带的 /opt/ffmpeg-rockchip 提供 h264_rkmpp/hevc_rkmpp 硬解、h264_rkmpp 硬编
+# 与 scale_rkrga 零拷贝缩放; 缺失时退回系统 ffmpeg, 功能都在但没有硬解硬编。
+for d in /opt/ffmpeg-rkmpp/bin /opt/ffmpeg-rockchip/bin /opt/rkmpp/bin; do
+    if [ -x "$d/ffmpeg" ]; then
+        FFMPEG="$d/ffmpeg"; FFPROBE="$d/ffprobe"; break
     fi
+done
+[ -n "$FFMPEG" ] || { FFMPEG="$(command -v ffmpeg 2>/dev/null || true)"; FFPROBE="$(command -v ffprobe 2>/dev/null || true)"; }
+if [ -n "$FFMPEG" ]; then
+    say "ffmpeg: $FFMPEG"
+    case "$("$FFMPEG" -hide_banner -encoders 2>/dev/null || true)" in
+        *h264_rkmpp*) say "硬件编码可用 (h264_rkmpp)" ;;
+        *) echo "  [提示] 当前 ffmpeg 不带 rkmpp, 缩略图/合成走软件, 速度慢一些" ;;
+    esac
 else
-    FFMPEG="$(command -v ffmpeg 2>/dev/null || true)"
-    FFPROBE="$(command -v ffprobe 2>/dev/null || true)"
-    echo "  [提示] 仓库里没有 dist/rkmpp 包, 使用系统 ffmpeg: ${FFMPEG:-未安装}"
+    echo "  [提示] 没有可用 ffmpeg, 缩略图/水印/合成不可用 (apt install ffmpeg)"
 fi
-[ -x "$FFMPEG" ] || echo "  [提示] 没有可用 ffmpeg, 缩略图/水印/合成不可用 (apt install ffmpeg)"
 
 # ---------------- 1. 目录与文件 ----------------
 say "安装到 $TSF_DIR ..."
 mkdir -p "$TSF_DIR"
 cp "$SRC_DIR/sentry-viewer.py"      "$TSF_DIR/sentry-viewer.py"
 cp "$SRC_DIR/tesla-live-sync.py"    "$TSF_DIR/tesla-live-sync.py"
-cp "$SRC_DIR/scripts/tesla-sync.sh"   "$TSF_DIR/tesla-sync.sh"
-cp "$SRC_DIR/scripts/usb-selfheal.sh" "$TSF_DIR/usb-selfheal.sh"
-cp "$SRC_DIR/scripts/storage-use.sh"  "$TSF_DIR/storage-use.sh"
-cp "$SRC_DIR/scripts/storage-init.sh" "$TSF_DIR/storage-init.sh"
-cp "$SRC_DIR/scripts/prepare-teslacam.sh" "$TSF_DIR/prepare-teslacam.sh"
-cp "$SRC_DIR/scripts/tsf-vpu-transcode.sh" "$TSF_DIR/tsf-vpu-transcode.sh"
-cp "$SRC_DIR/scripts/mkexfat.py"     "$TSF_DIR/mkexfat.py"
-cp "$SRC_DIR/scripts/ap-policy.sh"   "$TSF_DIR/ap-policy.sh"
-cp "$SRC_DIR/scripts/fan-control.sh" "$TSF_DIR/fan-control.sh"
-if [ "$PLATFORM" = "sy910" ]; then
-    # SY910 变体: gadget 直挂找盘 / mu300 busybox losetup / 自检去 ROCK3A 主板校验
-    cp "$SRC_DIR/scripts/tesla-gadget-sy910.sh" "$TSF_DIR/tesla-gadget.sh"
-    cp "$SRC_DIR/scripts/tesla-img-sy910.sh"    "$TSF_DIR/tesla-img.sh"
-    cp "$SRC_DIR/scripts/tsf-check-sy910.sh"    "$TSF_DIR/tsf-check.sh"
-    cp "$SRC_DIR/scripts/tsf-ap-sy910.sh"       "$TSF_DIR/tsf-ap.sh"
-    # SY910 专有组件 (盘挂载/热插拔/热点/AIC 网卡/电源键/设置面板)
-    for f in tsf-find-disk.sh tsf-hotplug.sh tsf-hotspot.sh tsf-mount.sh tsf-refresh.sh \
-             tsf-aic-init.sh tsf-ts-watchdog.sh tesla-gadget-watch.sh tesla-live-launch.sh \
-             ap-portal.py powerkey.py tsf-config.py; do
-        cp "$SRC_DIR/scripts/$f" "$TSF_DIR/$f"
-    done
-    mkdir -p "$TSF_DIR/bin"
-    for b in tsf-doctor tsf-settings tsf-sysd; do
-        install -Dm755 "$SRC_DIR/dist/sy910-bin/$b" "$TSF_DIR/bin/$b"
-    done
-    install -Dm755 "$SRC_DIR/scripts/tsf-wifi-reginit.sh" /usr/local/sbin/tsf-wifi-reginit.sh
-else
-    cp "$SRC_DIR/scripts/tesla-gadget.sh" "$TSF_DIR/tesla-gadget.sh"
-    cp "$SRC_DIR/scripts/tesla-img.sh"    "$TSF_DIR/tesla-img.sh"
-    cp "$SRC_DIR/scripts/tsf-check.sh"    "$TSF_DIR/tsf-check.sh"
-    cp "$SRC_DIR/scripts/tsf-ap.sh"       "$TSF_DIR/tsf-ap.sh"
-fi
+cp "$SRC_DIR/tsf-vpu-transcode.sh"  "$TSF_DIR/tsf-vpu-transcode.sh"
+for f in storage-use.sh storage-init.sh prepare-teslacam.sh mkexfat.py \
+         ap-portal.py powerkey.py tsf-config.py \
+         tsf-find-disk.sh tsf-hotplug.sh tsf-hotspot.sh tsf-mount.sh tsf-refresh.sh \
+         tsf-aic-init.sh tsf-ts-watchdog.sh tesla-gadget-watch.sh tesla-live-launch.sh \
+         tesla-gadget.sh tesla-img.sh tsf-check.sh tsf-ap.sh; do
+    cp "$SRC_DIR/scripts/$f" "$TSF_DIR/$f"
+done
+mkdir -p "$TSF_DIR/bin"
+for b in tsf-doctor tsf-settings tsf-sysd; do
+    install -Dm755 "$SRC_DIR/dist/sy910-bin/$b" "$TSF_DIR/bin/$b"
+done
+install -Dm755 "$SRC_DIR/scripts/tsf-wifi-reginit.sh" /usr/local/sbin/tsf-wifi-reginit.sh
 chmod +x "$TSF_DIR"/*.sh "$TSF_DIR"/*.py 2>/dev/null || true
 
 mkdir -p "$ARCHIVE"/SentryClips "$ARCHIVE"/SavedClips "$ARCHIVE"/RecentClips \
@@ -202,8 +173,7 @@ if [ -n "$CUR_EXPORT" ] && [ -f "$CUR_EXPORT" ]; then
 fi
 
 # 默认不创建镜像: 装完服务后由用户在网页主页面选择 USB 硬盘、拖动容量占比,
-# 再输入序列号格式化创建, 不再固定 64G。只有显式 --size 才在安装阶段预建。
-# 已在跑的设备仍复用当前导出的镜像, 避免重装后车机看到一块空盘。
+# 再输入序列号格式化创建。只有显式 --size 才在安装阶段预建。
 if [ -f "$IMG" ]; then
     MAGIC=$(dd if="$IMG" bs=1 skip=3 count=5 2>/dev/null)
     if [ "$MAGIC" = "EXFAT" ]; then
@@ -233,7 +203,7 @@ fi
 # ---------------- 3. 配置 ----------------
 say "写入配置 $CONF ..."
 cat > "$CONF" <<EOF
-# TSL Sentry Box (ROCK 3A) 配置 (由 install.sh 生成)
+# TSL哨兵云 (SY910 / RK3528) 配置 (由 install.sh 生成)
 TSF_DIR=$TSF_DIR
 TSF_SETTINGS=$TSF_DIR/settings.json
 TSF_AUTH_FILE=$TSF_DIR/auth.conf
@@ -254,7 +224,7 @@ TSF_MDNS_NAME=$MDNS_NAME
 TSF_USB_LOCK=/tmp/tsf-usb.lock
 
 # ---- 转码 / 作品库 ----
-# 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 3 并发是 RK3568 单硬编实例的平衡点
+# 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 3 并发是单硬编实例的平衡点
 TSF_VPU_TRANSCODE_ON=1
 TSF_TR_CODES=2
 # 作品库(网页「我的作品」): 合成/导出成品落这里; 保留天数在网页里改(1~180 天, 默认 7)
@@ -262,11 +232,8 @@ TSF_LIB=$LIB_DIR
 LIB_TTL_DAYS_DEFAULT=7
 
 # ---- 归档清理 / 在线同步参数 (改完重启服务生效; 0 = 关闭对应策略) ----
-# 这些参数写进 conf, 由程序启动时自行读取; 改完重启服务生效。
 TSF_RECENT_ROLL_MIN=60
 TSF_RECENT_KEEP_MIN=60
-# 归档默认按容量滚动: 剩余低于额度 10% 时从最旧事件删到剩余 15%。
-# 额度实时 = 整盘容量 - 虚拟U盘容量, 不写死; 天数/体积上限默认关闭, 需要再开。
 TSF_BOX_KEEP_DAYS=0
 TSF_BOX_MAX_GB=0
 TSF_FREE_MIN_MB=4096
@@ -274,7 +241,7 @@ TSF_FREE_TARGET_MB=10240
 TSF_LIVE_INTERVAL=15
 EOF
 
-# ---------------- 3.4 热点与风扇默认配置 ----------------
+# ---------------- 3.4 热点默认配置 ----------------
 # 热点三态: auto = 既没连上 WiFi 也没有有线 IP 时自动开; 1 = 常开; 0 = 关闭
 if [ ! -f /etc/tsf-ap.conf ]; then
     cat > /etc/tsf-ap.conf <<EOF
@@ -289,12 +256,6 @@ AP_CH_MANUAL=6
 EOF
     chmod 600 /etc/tsf-ap.conf
     say "已生成热点配置 /etc/tsf-ap.conf (默认 auto, SSID TeslaSentry, 密码 12345678)"
-fi
-if [ ! -f /etc/default/pwm-fan ]; then
-    cat > /etc/default/pwm-fan <<EOF
-FAN_MODE=auto
-FAN_MANUAL_DUTY=50
-EOF
 fi
 
 # ---------------- 3.5 访问认证 ----------------
@@ -315,8 +276,6 @@ EOF
 fi
 
 # ---------------- 3.6 mDNS 内网固定域名 ----------------
-# 安装 Avahi 并广告 <MDNS_NAME>.local; 同一局域网内不依赖设备 IP。
-# 注意: .local 是标准 mDNS 后缀; .cot 等自定义后缀不会被普通客户端当作 mDNS。
 MDNS_OK=0
 if ! command -v avahi-daemon >/dev/null 2>&1; then
     say "安装 Avahi mDNS ..."
@@ -357,21 +316,14 @@ else
 fi
 
 # ---------------- 4. 服务 ----------------
-[ -d /etc/systemd/system ] || die "本脚本仅支持 systemd (Debian 12/13、Armbian); 其他 init 系统未适配"
+[ -d /etc/systemd/system ] || die "本脚本仅支持 systemd"
 say "安装 systemd 服务 ..."
-if [ "$PLATFORM" = "sy910" ]; then
-# SY910 的 USB 复合设备 (acm+usbnet) 由板级 usbgadget.service 建立, 虚拟盘必须排在它之后
-GADGET_UNIT_AFTER="local-fs.target usbgadget.service"
-GADGET_UNIT_WANTS="Wants=usbgadget.service"
-else
-GADGET_UNIT_AFTER="local-fs.target"
-GADGET_UNIT_WANTS=""
-fi
+# USB 复合设备 (acm+usbnet) 由板级 usbgadget.service 建立, 虚拟盘必须排在它之后
 cat > /etc/systemd/system/tesla-gadget.service <<EOF
 [Unit]
 Description=TSL Sentry virtual USB drive
-After=$GADGET_UNIT_AFTER
-$GADGET_UNIT_WANTS
+After=local-fs.target usbgadget.service
+Wants=usbgadget.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -399,8 +351,7 @@ IOSchedulingPriority=6
 [Install]
 WantedBy=multi-user.target
 EOF
-if [ "$PLATFORM" = "sy910" ]; then
-# SY910: 由 tesla-live-launch.sh 等虚拟盘就绪后再拉起同步进程
+# 在线同步: 等虚拟盘就绪后再拉起, 最低优先级, 车机写入期间整轮让路
 cat > /etc/systemd/system/tesla-live.service <<EOF
 [Unit]
 Description=TSL Sentry live sync (waits for virtual disk)
@@ -411,43 +362,21 @@ Type=simple
 ExecStart=/bin/sh $TSF_DIR/tesla-live-launch.sh
 Restart=always
 RestartSec=8
-# 在线同步读镜像与车机写入同一块盘: 最低 CPU 优先级 + idle IO, 车机写入期间整轮让路
 Nice=19
 IOSchedulingClass=idle
 [Install]
 WantedBy=multi-user.target
 EOF
-else
-cat > /etc/systemd/system/tesla-live.service <<EOF
-[Unit]
-Description=TSL Sentry live read-only sync (no mount)
-After=tesla-gadget.service
-[Service]
-Type=simple
-EnvironmentFile=-$CONF
-ExecStart=$PYTHON $TSF_DIR/tesla-live-sync.py
-Restart=always
-RestartSec=5
-# 在线同步读镜像与车机写入同一块盘: 最低 CPU 优先级 + idle IO, 车机写入期间整轮让路
-CPUAffinity=0-2
-Nice=19
-IOSchedulingClass=idle
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
-# 个人热点 / 自动策略 / 风扇温控 (unit 内路径按实际安装目录替换)
-if [ "$PLATFORM" = "sy910" ]; then
-    # SY910: 热点单元形态不同 (oneshot + 外置网卡条件), 源文件带 -sy910 后缀避免与 ROCK 3A 重名
-    sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/tsf-hotspot-sy910.service" > /etc/systemd/system/tsf-hotspot.service
-    # SY910 专有服务: 盘挂载/热插拔/缓存刷新/AIC 网卡/电源键/设置网关/系统状态/gadget 守护/网络引导/法规初始化
-    for u in mnt-tesla.service tsf-hotplug.service tsf-refresh.service tsf-aic-init.service \
-             tsf-powerkey.service tsf-settings.service tsf-sysd.service \
-             tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service; do
-        sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
-    done
-    # 镜像出现在数据盘时自动启动导出 (出厂部署即如此), 路径跟随本次安装的 TSF_IMG
-    cat > /etc/systemd/system/tesla-gadget-image.path <<PATHEOF
+# 个人热点 (oneshot + 外置网卡条件)
+sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/tsf-hotspot.service" > /etc/systemd/system/tsf-hotspot.service
+# 盘挂载/热插拔/缓存刷新/AIC 网卡/电源键/设置网关/系统状态/gadget 守护/网络引导/法规初始化
+for u in mnt-tesla.service tsf-hotplug.service tsf-refresh.service tsf-aic-init.service \
+         tsf-powerkey.service tsf-settings.service tsf-sysd.service \
+         tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service; do
+    sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
+done
+# 镜像出现在数据盘时自动启动导出 (出厂部署即如此), 路径跟随本次安装的 TSF_IMG
+cat > /etc/systemd/system/tesla-gadget-image.path <<PATHEOF
 [Unit]
 Description=Export virtual USB drive when the car image appears
 After=local-fs.target
@@ -457,66 +386,20 @@ Unit=tesla-gadget.service
 [Install]
 WantedBy=multi-user.target
 PATHEOF
-else
-    for u in tsf-hotspot.service tsf-ap-policy.service tsf-ap-policy.timer pwm-fan-control.service; do
-        sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
-    done
-fi
 
-# BSP (Radxa 官方 Debian 12, NetworkManager) 的网络栈: NM 只接管有线 end1,
-# wlp1s0/ap0 标记 unmanaged; WiFi 由 wpa_supplicant@wlp1s0 + udhcpc 单独管理。
-# 旧 Armbian (netplan/systemd-networkd) 不进入这个分支。
-# SY910 的网络由 NetworkManager 直接管理 wlan0, 绝不能套用下面这套 ROCK 3A 配置
-if [ "$PLATFORM" = "rock3a" ] && [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
-        && systemctl is-active --quiet NetworkManager; then
-    say "配置 BSP 网络 (NetworkManager + wpa_supplicant@wlp1s0 + udhcpc) ..."
-    install -Dm644 "$SRC_DIR/config/NetworkManager-99-tsf-unmanaged.conf" \
-        /etc/NetworkManager/conf.d/99-tsf-unmanaged.conf
-    systemctl reload NetworkManager >/dev/null 2>&1 || systemctl restart NetworkManager >/dev/null 2>&1 || true
-    mkdir -p /etc/wpa_supplicant
-    if [ ! -f /etc/wpa_supplicant/wpa_supplicant-wlp1s0.conf ]; then
-        cp "$SRC_DIR/config/wpa_supplicant-wlp1s0.conf.example" \
-            /etc/wpa_supplicant/wpa_supplicant-wlp1s0.conf
-        chmod 600 /etc/wpa_supplicant/wpa_supplicant-wlp1s0.conf
-        echo "  [提示] 已放置 wpa 模板; 请打开网页「个性化 → 网络设置」填写 WiFi"
-    fi
-    for u in tsf-wifi-dhcp.service tsf-bt-name.service; do
-        cp "$SRC_DIR/systemd/$u" "/etc/systemd/system/$u"
-    done
-    # 单实例 wpa_supplicant 会与 per-interface 实例抢 wlp1s0, 必须 mask
-    systemctl mask wpa_supplicant.service >/dev/null 2>&1 || true
-fi
-
-# hostapd 只在热点需要时由 tsf-ap.sh 拉起, 禁止开机抢跑 (旧版曾因此反复重启)
+# hostapd 只在热点需要时由 tsf-ap.sh 拉起, 禁止开机抢跑
 systemctl disable --now hostapd.service >/dev/null 2>&1 || true
 command -v hostapd >/dev/null 2>&1 || echo "  [提示] 未安装 hostapd, 个人热点不可用 (apt install hostapd dnsmasq)"
-mkdir -p /etc/cron.d
-if [ "$PLATFORM" = "rock3a" ]; then
-cat > /etc/cron.d/tesla-sentry <<EOF
-*/2 * * * * root /bin/sh $TSF_DIR/usb-selfheal.sh >/dev/null 2>&1
-EOF
-# OTG 中断独占最后一核: 播放/转码打满 0-2 核时 dwc3 中断不被饿死, 车机写 U 盘不掉盘
-install -Dm755 "$SRC_DIR/scripts/teslabox-usb-irq.sh" /usr/local/sbin/teslabox-usb-irq.sh
-cp "$SRC_DIR/systemd/teslabox-usb-irq.service" /etc/systemd/system/teslabox-usb-irq.service
-fi
+
 systemctl daemon-reload
-if [ "$PLATFORM" = "sy910" ]; then
-    systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
-        tesla-gadget-watch.service \
-        tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
-        tsf-powerkey.service tsf-settings.service tsf-sysd.service >/dev/null 2>&1
-    # 出厂部署里这几项是不自启的, 保持一致 (盘挂载/热插拔由 gadget-watch 与按需触发)
-    systemctl disable mnt-tesla.service tsf-hotplug.service tsf-refresh.service \
-        tsf-wifi-reginit.service >/dev/null 2>&1 || true
-else
-    systemctl enable tesla-gadget.service sentry-viewer.service tesla-live.service \
-        pwm-fan-control.service tsf-ap-policy.timer teslabox-usb-irq.service >/dev/null 2>&1
-fi
-if [ "$PLATFORM" = "rock3a" ] && [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
-        && systemctl is-active --quiet NetworkManager; then
-    systemctl enable wpa_supplicant@wlp1s0.service tsf-wifi-dhcp.service \
-        tsf-bt-name.service >/dev/null 2>&1 || true
-fi
+systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
+    tesla-gadget-watch.service \
+    tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
+    tsf-powerkey.service tsf-settings.service tsf-sysd.service >/dev/null 2>&1
+# 出厂部署里这几项是不自启的, 保持一致 (盘挂载/热插拔由 gadget-watch 与按需触发)
+systemctl disable mnt-tesla.service tsf-hotplug.service tsf-refresh.service \
+    tsf-wifi-reginit.service >/dev/null 2>&1 || true
+
 # ---------------- 5. 启动 ----------------
 if [ -f "$IMG" ]; then
     say "启动虚拟U盘 ..."
@@ -526,7 +409,6 @@ else
 fi
 
 # 中文字体: 设备端烧录行车信息水印时由 libass 使用。
-# 没有字体时导出会明确提示"缺少中文字体"(也可以在导出面板点「安装字体」补), 不影响其它功能。
 if ! ls "$TSF_DIR"/fonts/*.ttf "$TSF_DIR"/fonts/*.otf >/dev/null 2>&1; then
     say "下载中文字体 (水印用, 约 17MB) ..."
     mkdir -p "$TSF_DIR/fonts"
@@ -554,8 +436,6 @@ systemctl restart sentry-viewer.service || true
 
 say "启动实时同步 (车机无感读取) ..."
 systemctl restart tesla-live.service || true
-systemctl restart pwm-fan-control.service || true
-systemctl restart tsf-ap-policy.timer || true
 sleep 2
 
 IP=$(ip route 2>/dev/null | awk '/default/{print $3; exit}')

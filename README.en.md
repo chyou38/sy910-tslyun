@@ -18,7 +18,7 @@
 
 Connect an SY910 (RK3528, 2GB) into the car USB chain in place of the factory USB drive: the car keeps recording as usual, and you open a web page over the box's Wi-Fi or a remote connection to review 4 / 6 synchronized camera angles, read the SEI telemetry embedded in the video bitstream frame by frame (gear / speed / accelerator / brake / steering angle / turn signals / Autopilot / GPS), and export clips with a driving-info watermark burned in.
 
-This repository is maintained for **SY910 (RK3528) only**: Armbian trixie / Debian 13.7, kernel `6.12.81-rk35xx-ophub`, onboard `unisoc_wifi` (no AP+STA coexistence). ROCK3A, F50 and other hardware are out of scope here; use their own repositories.
+This repository is maintained for **SY910 (RK3528) only**: Armbian trixie / Debian 13.7, kernel `6.12.81-rk35xx-ophub`, onboard `unisoc_wifi` (no AP+STA coexistence). Other hardware is out of scope here.
 
 ---
 
@@ -54,13 +54,12 @@ The single “front” view is normal. When you tap “6-camera / 4-camera panor
 
 ## Update channels (stable / beta)
 
-This repository serves **SY910 (RK3528) only** and is fully isolated from the ROCK3A repository `rock3a-tslyun`.
+This repository serves **SY910 (RK3528) only**, with its own release history and update source.
 
 - **Stable `main`**: only verified releases; day-to-day updates are not pushed here directly.
 - **Beta `beta`**: new features land here first; updates arrive earlier and may contain bugs, with one-click rollback available.
 - **SY910 default channel: `beta` (test)**, auto-update on by default; deferred while the car is writing the USB drive, live-sync is moving recordings, a network rollback is unconfirmed, or playback / composition is running.
 - **Release flow**: push to `beta` first for validation, then merge into `main` once confirmed; the two branches are independent and never overwrite each other.
-- **ROCK3A is unaffected**: it keeps its own repository and `beta` channel; nothing published here enters its update source.
 
 ## Features
 
@@ -178,7 +177,7 @@ V3 is the first release on the **Radxa official Debian 12 BSP (kernel 6.1.84)** 
 
 ## Supported device (SY910 only)
 
-This repository is maintained and verified for the **SY910 (RK3528)** only. ROCK3A, F50 and other hardware are out of scope here; use their own repositories.
+This repository is maintained and verified for the **SY910 (RK3528)** only. Other hardware is out of scope here.
 
 | Item | Measured on this unit |
 |---|---|
@@ -212,8 +211,8 @@ See [docs/SYSTEM.md](docs/SYSTEM.md) for the full system baseline, dependency ve
 **1. Deploy** (run over SSH on the device; the installer **does not create a virtual-drive image**)
 
 ```sh
-git clone https://github.com/chyou38/rock3a-tslyun.git
-cd rock3a-tslyun
+git clone https://github.com/chyou38/sy910-tslyun.git
+cd sy910-tslyun
 sudo ./install.sh                                             # no image; port 80, archive /archive, mDNS tsl.local
 sudo ./install.sh --size 120 --port 80 --archive /archive    # optional: pre-create a 120G image
 sudo ./install.sh --mdns mybox                                # optional: use http://mybox.local
@@ -328,15 +327,15 @@ On some networks `raw.githubusercontent.com` and some mirrors are reset or TLS-i
 To add your own source, write the usable mirrors into the config (comma-separated, `https://domain/<repo-path>/main`):
 
 ```bash
-echo 'TSF_OTA_SOURCES=https://ghfast.top/https://raw.githubusercontent.com/chyou38/rock3a-tslyun/main,https://gcore.jsdelivr.net/gh/chyou38/rock3a-tslyun@main' >> /etc/tesla-sentry.conf
+echo 'TSF_OTA_SOURCES=https://ghfast.top/https://raw.githubusercontent.com/chyou38/sy910-tslyun/main,https://gcore.jsdelivr.net/gh/chyou38/sy910-tslyun@main' >> /etc/tesla-sentry.conf
 systemctl restart sentry-viewer
 ```
 
 **Old versions (2.8.12 and earlier) cannot even check and cannot enter the update page**: overwrite once manually on the device; automatic updates work afterwards.
 
 ```bash
-wget -O /tmp/sv.py https://ghfast.top/https://raw.githubusercontent.com/chyou38/rock3a-tslyun/main/sentry-viewer.py \
-  || wget -O /tmp/sv.py https://gcore.jsdelivr.net/gh/chyou38/rock3a-tslyun@main/sentry-viewer.py
+wget -O /tmp/sv.py https://ghfast.top/https://raw.githubusercontent.com/chyou38/sy910-tslyun/main/sentry-viewer.py \
+  || wget -O /tmp/sv.py https://gcore.jsdelivr.net/gh/chyou38/sy910-tslyun@main/sentry-viewer.py
 python3 -m py_compile /tmp/sv.py && cp /tmp/sv.py /opt/tesla-sentry/sentry-viewer.py \
   && chmod 755 /opt/tesla-sentry/sentry-viewer.py && systemctl restart sentry-viewer
 ```

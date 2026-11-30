@@ -18,7 +18,7 @@
 
 把 SY910（RK3528，2GB）接进车载 USB 链路替代原车 U 盘：车机照常录制，手机连盒子 WiFi 或远程接入后打开网页，就能回看 4 / 6 路同步画面、逐帧读视频码流里的 SEI 遥测（挡位 / 车速 / 油门 / 刹车 / 方向盘 / 转向灯 / AP / 坐标），并导出带行车信息水印的视频。
 
-本仓库只维护 **SY910（RK3528）** 这一套硬件：Armbian trixie / Debian 13.7、内核 `6.12.81-rk35xx-ophub`、板载 `unisoc_wifi`（不支持 AP+STA 并存）。ROCK3A、F50 等其他硬件不在本仓库支持范围，请使用各自的仓库。
+本仓库只维护 **SY910（RK3528）** 这一套硬件：Armbian trixie / Debian 13.7、内核 `6.12.81-rk35xx-ophub`、板载 `unisoc_wifi`（不支持 AP+STA 并存）。其他硬件不在本仓库支持范围。
 
 ---
 
@@ -78,13 +78,12 @@
 
 ## 更新通道（稳定版 / 测试版）
 
-本仓库只服务 **SY910（RK3528）**，与 ROCK3A 的 `rock3a-tslyun` 完全隔离，互不影响。
+本仓库只服务 **SY910（RK3528）**，独立发布、独立更新源，不与任何其他硬件共用文件。
 
 - **稳定版 `main`**：只放验证通过的正式发布；日常更新不直接推这里。
 - **测试版 `beta`**：新功能先在这里发；更新更早、可能有 bug，出问题可一键回滚。
 - **SY910 默认通道：`beta`（测试版）**，自动更新默认开启；车机正在写 U 盘、live-sync 正在搬录像、网络回滚未确认或播放 / 合成任务运行时一律推迟。
 - **发布流程**：改动先推 `beta` 验证 → 确认稳定后再合入 `main`；两个分支独立，不会互相覆盖。
-- **ROCK3A 不受影响**：ROCK3A 继续用自己的仓库与 `beta` 通道，本仓库的任何发布都不会进入它的更新源。
 
 ## v3.2.65 更新（2026-11-28）
 
@@ -185,7 +184,7 @@ V3 是切到 **Radxa 官方 Debian 12 BSP（内核 6.1.84）** 后的第一个�
 
 ## 适配设备（仅 SY910）
 
-本仓库只针对 **SY910（RK3528）** 维护和验证；ROCK3A、F50 等其他硬件未适配，请使用各自的仓库。
+本仓库只针对 **SY910（RK3528）** 维护和验证；其他硬件未适配。
 
 | 项目 | 本机实测 |
 |---|---|
@@ -219,8 +218,8 @@ sh scripts/tsf-check.sh --json   # 供脚本判定
 **1. 部署**（在设备 SSH 里执行；安装阶段**不创建任何虚拟U盘镜像**）
 
 ```sh
-git clone https://github.com/chyou38/rock3a-tslyun.git
-cd rock3a-tslyun
+git clone https://github.com/chyou38/sy910-tslyun.git
+cd sy910-tslyun
 sudo ./install.sh                                             # 不预建镜像；端口 80、归档 /archive、mDNS tsl.local
 sudo ./install.sh --size 120 --port 80 --archive /archive    # 可选：安装时预建 120G 镜像
 sudo ./install.sh --mdns mybox                                # 可选：改用 http://mybox.local
@@ -337,15 +336,15 @@ systemctl restart tesla-gadget
 想自己加源，把可用的镜像写进配置即可（逗号分隔，`https://域名/<仓库路径>/main` 形式）：
 
 ```bash
-echo 'TSF_OTA_SOURCES=https://ghfast.top/https://raw.githubusercontent.com/chyou38/rock3a-tslyun/main,https://gcore.jsdelivr.net/gh/chyou38/rock3a-tslyun@main' >> /etc/tesla-sentry.conf
+echo 'TSF_OTA_SOURCES=https://ghfast.top/https://raw.githubusercontent.com/chyou38/sy910-tslyun/main,https://gcore.jsdelivr.net/gh/chyou38/sy910-tslyun@main' >> /etc/tesla-sentry.conf
 systemctl restart sentry-viewer
 ```
 
 **老版本（2.8.12 及更早）连检查都失败、进不了升级入口**时，直接在设备上手动覆盖一次，之后就回到自动更新：
 
 ```bash
-wget -O /tmp/sv.py https://ghfast.top/https://raw.githubusercontent.com/chyou38/rock3a-tslyun/main/sentry-viewer.py \
-  || wget -O /tmp/sv.py https://gcore.jsdelivr.net/gh/chyou38/rock3a-tslyun@main/sentry-viewer.py
+wget -O /tmp/sv.py https://ghfast.top/https://raw.githubusercontent.com/chyou38/sy910-tslyun/main/sentry-viewer.py \
+  || wget -O /tmp/sv.py https://gcore.jsdelivr.net/gh/chyou38/sy910-tslyun@main/sentry-viewer.py
 python3 -m py_compile /tmp/sv.py && cp /tmp/sv.py /opt/tesla-sentry/sentry-viewer.py \
   && chmod 755 /opt/tesla-sentry/sentry-viewer.py && systemctl restart sentry-viewer
 ```
