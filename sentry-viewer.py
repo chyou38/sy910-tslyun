@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.83"
+APP_VERSION = "3.2.84"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2905,7 +2905,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div class="pwwrap" id="pwwrap" style="display:none">
       <div class="storrow"><span class="storlab">系统盘（eMMC）占用</span><span class="storval" id="pwsys">读取中…</span></div>
       <div class="storbar"><i id="pwsysbar"></i></div>
-      <div class="storrow"><span class="storlab">预缓冲占用（30G 额度）</span><span class="storval" id="pwcach">读取中…</span></div>
+      <div class="storrow"><span class="storlab">预缓冲占用（15G 额度）</span><span class="storval" id="pwcach">读取中…</span></div>
       <div class="storbar"><i id="pwcachbar"></i></div>
       <div class="storrow"><span class="storlab">归档区占用</span><span class="storval" id="pwarc">读取中…</span></div>
       <div class="storbar"><i id="pwarcbar"></i></div>
@@ -14759,7 +14759,7 @@ PLAYBACK_TTL = 30
 THUMB_DIR = os.environ.get("TSF_CACHE", os.path.join(RUNTIME_DIR, "cache")) + "/thumbs"
 THUMB_SEM = threading.BoundedSemaphore(3)
 THUMB_W = 400
-THUMB_QUOTA = 2 * 1024 * 1024 * 1024      # 列表/触发封面单独 2G, 不挤占预缓冲 30G
+THUMB_QUOTA = 2 * 1024 * 1024 * 1024      # 列表/触发封面单独 2G, 不挤占预缓冲 15G
 THUMB_TTL = 30 * 86400                    # 缩略图保留 30 天; 命中时刷新 mtime
 THUMB_LEGACY_AGE = 7 * 86400              # 没有 .src 的老缩略图, 7 天后清掉
 _THUMB_CLEAN_LAST = {"t": 0.0}
@@ -15072,7 +15072,7 @@ RES_DIR = os.environ.get("TSF_CACHE", os.path.join(RUNTIME_DIR, "cache")) + "/re
 # 与归档同盘时 _archive_quota() 会为它预留 PREVIEW_QUOTA，避免挤占归档水位。
 PREVIEW_DIR = os.environ.get("TSF_PREVIEW_CACHE", os.path.join(RUNTIME_DIR, "preview-cache"))
 APP_LOG_DIR = os.environ.get("TSF_APP_LOG_DIR", os.path.join(RUNTIME_DIR, "app-logs"))
-PREVIEW_QUOTA = 30 * 1024 * 1024 * 1024   # 预缓冲视频单独 30G; 缩略图另算, 不再挤占这个额度
+PREVIEW_QUOTA = 15 * 1024 * 1024 * 1024   # 预缓冲视频单独 15G; 缩略图另算, 不再挤占这个额度
 PREVIEW_TTL = 30 * 86400       # 预缓冲保留 30 天; 源视频被删则立即清对应缓存
 PREVIEW_ORPHAN_AGE = 7 * 86400 # 没有 .src 无法核对源文件的老缓存, 7 天后清掉
 PREVIEW_HOT = {}               # 最近正在被点播的预缓冲路径 -> 最后访问时间, 水位淘汰时跳过
@@ -15197,8 +15197,8 @@ def preview_hot_mark(fp):
 
 def preview_cleanup(force=False):
     """预缓冲清理: 源视频被删/超过保留期/无 .src 老残留立即清;
-       30G 额度剩余低于水位(默认10%)时按最旧开始淘汰, 清到留出 5% 余量。
-       缩略图有独立额度和独立清理, 不再把缩略图占用算进这 30G。"""
+       15G 额度剩余低于水位(默认10%)时按最旧开始淘汰, 清到留出 5% 余量。
+       缩略图有独立额度和独立清理, 不再把缩略图占用算进这 15G。"""
     if not storage_ready():            # 归档盘未挂载时所有 .src 都会判成源片丢失, 绝不能清
         return
     now = time.time()
@@ -19376,7 +19376,7 @@ def archive_cleanup_loop():
         time.sleep(600)
 
 
-_PREVIEW_CACHE_LIMIT = 30 * 1024 * 1024 * 1024     # 预缓冲视频额度 30G; 缩略图另算 2G
+_PREVIEW_CACHE_LIMIT = PREVIEW_QUOTA     # 与预缓冲额度同源, 避免两处常量漂移; 缩略图另算 2G
 _CACHE_USED = {"t": 0, "v": 0, "busy": False}
 
 
