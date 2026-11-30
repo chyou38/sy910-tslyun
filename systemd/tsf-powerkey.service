@@ -1,0 +1,12 @@
+[Unit]
+Description=SY910 power button as a function key (GPIO0_A1)
+After=multi-user.target
+[Service]
+Type=simple
+EnvironmentFile=-/etc/tesla-sentry.conf
+ExecStart=/usr/bin/python3 /opt/tesla-sentry/powerkey.py
+Restart=always
+RestartSec=3
+Nice=-5
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=SY910 tesla car disk hotplug watcher (remount + re-export LUN)
+After=mnt-tesla.service
+Requires=mnt-tesla.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /opt/tesla-sentry/tsf-hotplug.sh
+Restart=always
+RestartSec=3
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

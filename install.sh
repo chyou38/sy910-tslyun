@@ -61,10 +61,13 @@ SRC_DIR=$(cd "$(dirname "$0")" && pwd)
 [ -f "$SRC_DIR/sentry-viewer.py" ] || die "找不到 sentry-viewer.py, 请在项目根目录运行"
 
 MODEL=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null || true)
+# 机型决定脚本/服务清单: ROCK 3A (RK3568) 与 SY910 (RK3528) 各一套, 互不覆盖文件
 case "$MODEL" in
-    *"ROCK 3A"*) ;;
-    *) die "本脚本仅适配 Radxa ROCK 3A (RK3568), 当前主板: ${MODEL:-未知}" ;;
+    *"ROCK 3A"*)        PLATFORM=rock3a ;;
+    *RK3528*|*SY910*)   PLATFORM=sy910 ;;
+    *) die "本脚本仅适配 Radxa ROCK 3A (RK3568) 与 SY910 (RK3528), 当前主板: ${MODEL:-未知}" ;;
 esac
+say "机型: ${MODEL:-未知} (PLATFORM=$PLATFORM)"
 
 PYTHON=$(command -v python3 || true)
 [ -n "$PYTHON" ] || die "需要 python3 (apt install python3)"
@@ -147,20 +150,39 @@ say "安装到 $TSF_DIR ..."
 mkdir -p "$TSF_DIR"
 cp "$SRC_DIR/sentry-viewer.py"      "$TSF_DIR/sentry-viewer.py"
 cp "$SRC_DIR/tesla-live-sync.py"    "$TSF_DIR/tesla-live-sync.py"
-cp "$SRC_DIR/scripts/tesla-gadget.sh" "$TSF_DIR/tesla-gadget.sh"
 cp "$SRC_DIR/scripts/tesla-sync.sh"   "$TSF_DIR/tesla-sync.sh"
 cp "$SRC_DIR/scripts/usb-selfheal.sh" "$TSF_DIR/usb-selfheal.sh"
-cp "$SRC_DIR/scripts/tesla-img.sh"    "$TSF_DIR/tesla-img.sh"
 cp "$SRC_DIR/scripts/storage-use.sh"  "$TSF_DIR/storage-use.sh"
 cp "$SRC_DIR/scripts/storage-init.sh" "$TSF_DIR/storage-init.sh"
 cp "$SRC_DIR/scripts/prepare-teslacam.sh" "$TSF_DIR/prepare-teslacam.sh"
 cp "$SRC_DIR/scripts/tsf-vpu-transcode.sh" "$TSF_DIR/tsf-vpu-transcode.sh"
-cp "$SRC_DIR/scripts/tsf-check.sh"    "$TSF_DIR/tsf-check.sh"
 cp "$SRC_DIR/scripts/mkexfat.py"     "$TSF_DIR/mkexfat.py"
-cp "$SRC_DIR/scripts/tsf-ap.sh"      "$TSF_DIR/tsf-ap.sh"
 cp "$SRC_DIR/scripts/ap-policy.sh"   "$TSF_DIR/ap-policy.sh"
 cp "$SRC_DIR/scripts/fan-control.sh" "$TSF_DIR/fan-control.sh"
-chmod +x "$TSF_DIR"/*.sh "$TSF_DIR"/*.py
+if [ "$PLATFORM" = "sy910" ]; then
+    # SY910 变体: gadget 直挂找盘 / mu300 busybox losetup / 自检去 ROCK3A 主板校验
+    cp "$SRC_DIR/scripts/tesla-gadget-sy910.sh" "$TSF_DIR/tesla-gadget.sh"
+    cp "$SRC_DIR/scripts/tesla-img-sy910.sh"    "$TSF_DIR/tesla-img.sh"
+    cp "$SRC_DIR/scripts/tsf-check-sy910.sh"    "$TSF_DIR/tsf-check.sh"
+    cp "$SRC_DIR/scripts/tsf-ap-sy910.sh"       "$TSF_DIR/tsf-ap.sh"
+    # SY910 专有组件 (盘挂载/热插拔/热点/AIC 网卡/电源键/设置面板)
+    for f in tsf-find-disk.sh tsf-hotplug.sh tsf-hotspot.sh tsf-mount.sh tsf-refresh.sh \
+             tsf-aic-init.sh tsf-ts-watchdog.sh tesla-gadget-watch.sh tesla-live-launch.sh \
+             ap-portal.py powerkey.py tsf-config.py; do
+        cp "$SRC_DIR/scripts/$f" "$TSF_DIR/$f"
+    done
+    mkdir -p "$TSF_DIR/bin"
+    for b in tsf-doctor tsf-settings tsf-sysd; do
+        install -Dm755 "$SRC_DIR/dist/sy910-bin/$b" "$TSF_DIR/bin/$b"
+    done
+    install -Dm755 "$SRC_DIR/scripts/tsf-wifi-reginit.sh" /usr/local/sbin/tsf-wifi-reginit.sh
+else
+    cp "$SRC_DIR/scripts/tesla-gadget.sh" "$TSF_DIR/tesla-gadget.sh"
+    cp "$SRC_DIR/scripts/tesla-img.sh"    "$TSF_DIR/tesla-img.sh"
+    cp "$SRC_DIR/scripts/tsf-check.sh"    "$TSF_DIR/tsf-check.sh"
+    cp "$SRC_DIR/scripts/tsf-ap.sh"       "$TSF_DIR/tsf-ap.sh"
+fi
+chmod +x "$TSF_DIR"/*.sh "$TSF_DIR"/*.py 2>/dev/null || true
 
 mkdir -p "$ARCHIVE"/SentryClips "$ARCHIVE"/SavedClips "$ARCHIVE"/RecentClips \
          "$ARCHIVE"/.skins "$ARCHIVE"/boombox-queue "$ARCHIVE"/boombox-done "$ARCHIVE"/files
@@ -368,6 +390,25 @@ IOSchedulingPriority=6
 [Install]
 WantedBy=multi-user.target
 EOF
+if [ "$PLATFORM" = "sy910" ]; then
+# SY910: 由 tesla-live-launch.sh 等虚拟盘就绪后再拉起同步进程
+cat > /etc/systemd/system/tesla-live.service <<EOF
+[Unit]
+Description=TSL Sentry live sync (waits for virtual disk)
+After=tesla-gadget.service
+Wants=tesla-gadget.service
+[Service]
+Type=simple
+ExecStart=/bin/sh $TSF_DIR/tesla-live-launch.sh
+Restart=always
+RestartSec=8
+# 在线同步读镜像与车机写入同一块盘: 最低 CPU 优先级 + idle IO, 车机写入期间整轮让路
+Nice=19
+IOSchedulingClass=idle
+[Install]
+WantedBy=multi-user.target
+EOF
+else
 cat > /etc/systemd/system/tesla-live.service <<EOF
 [Unit]
 Description=TSL Sentry live read-only sync (no mount)
@@ -385,15 +426,28 @@ IOSchedulingClass=idle
 [Install]
 WantedBy=multi-user.target
 EOF
+fi
 # 个人热点 / 自动策略 / 风扇温控 (unit 内路径按实际安装目录替换)
-for u in tsf-hotspot.service tsf-ap-policy.service tsf-ap-policy.timer pwm-fan-control.service; do
-    sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
-done
+if [ "$PLATFORM" = "sy910" ]; then
+    # SY910: 热点单元形态不同 (oneshot + 外置网卡条件), 源文件带 -sy910 后缀避免与 ROCK 3A 重名
+    sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/tsf-hotspot-sy910.service" > /etc/systemd/system/tsf-hotspot.service
+    # SY910 专有服务: 盘挂载/热插拔/缓存刷新/AIC 网卡/电源键/设置网关/系统状态/gadget 守护/网络引导/法规初始化
+    for u in mnt-tesla.service tsf-hotplug.service tsf-refresh.service tsf-aic-init.service \
+             tsf-powerkey.service tsf-settings.service tsf-sysd.service \
+             tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service; do
+        sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
+    done
+else
+    for u in tsf-hotspot.service tsf-ap-policy.service tsf-ap-policy.timer pwm-fan-control.service; do
+        sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
+    done
+fi
 
 # BSP (Radxa 官方 Debian 12, NetworkManager) 的网络栈: NM 只接管有线 end1,
 # wlp1s0/ap0 标记 unmanaged; WiFi 由 wpa_supplicant@wlp1s0 + udhcpc 单独管理。
 # 旧 Armbian (netplan/systemd-networkd) 不进入这个分支。
-if [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
+# SY910 的网络由 NetworkManager 直接管理 wlan0, 绝不能套用下面这套 ROCK 3A 配置
+if [ "$PLATFORM" = "rock3a" ] && [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
         && systemctl is-active --quiet NetworkManager; then
     say "配置 BSP 网络 (NetworkManager + wpa_supplicant@wlp1s0 + udhcpc) ..."
     install -Dm644 "$SRC_DIR/config/NetworkManager-99-tsf-unmanaged.conf" \
@@ -417,16 +471,27 @@ fi
 systemctl disable --now hostapd.service >/dev/null 2>&1 || true
 command -v hostapd >/dev/null 2>&1 || echo "  [提示] 未安装 hostapd, 个人热点不可用 (apt install hostapd dnsmasq)"
 mkdir -p /etc/cron.d
+if [ "$PLATFORM" = "rock3a" ]; then
 cat > /etc/cron.d/tesla-sentry <<EOF
 */2 * * * * root /bin/sh $TSF_DIR/usb-selfheal.sh >/dev/null 2>&1
 EOF
 # OTG 中断独占最后一核: 播放/转码打满 0-2 核时 dwc3 中断不被饿死, 车机写 U 盘不掉盘
 install -Dm755 "$SRC_DIR/scripts/teslabox-usb-irq.sh" /usr/local/sbin/teslabox-usb-irq.sh
 cp "$SRC_DIR/systemd/teslabox-usb-irq.service" /etc/systemd/system/teslabox-usb-irq.service
+fi
 systemctl daemon-reload
-systemctl enable tesla-gadget.service sentry-viewer.service tesla-live.service \
-    pwm-fan-control.service tsf-ap-policy.timer teslabox-usb-irq.service >/dev/null 2>&1
-if [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
+if [ "$PLATFORM" = "sy910" ]; then
+    systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-watch.service \
+        tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
+        tsf-powerkey.service tsf-settings.service tsf-sysd.service >/dev/null 2>&1
+    # 出厂部署里这几项是不自启的, 保持一致 (盘挂载/热插拔由 gadget-watch 与按需触发)
+    systemctl disable mnt-tesla.service tsf-hotplug.service tsf-refresh.service \
+        tsf-wifi-reginit.service >/dev/null 2>&1 || true
+else
+    systemctl enable tesla-gadget.service sentry-viewer.service tesla-live.service \
+        pwm-fan-control.service tsf-ap-policy.timer teslabox-usb-irq.service >/dev/null 2>&1
+fi
+if [ "$PLATFORM" = "rock3a" ] && [ -d /etc/NetworkManager ] && command -v nmcli >/dev/null 2>&1 \
         && systemctl is-active --quiet NetworkManager; then
     systemctl enable wpa_supplicant@wlp1s0.service tsf-wifi-dhcp.service \
         tsf-bt-name.service >/dev/null 2>&1 || true

@@ -1,0 +1,16 @@
+[Unit]
+Description=SY910 开机 WiFi 5G 扫描表初始化（CN + 重载 sprdwl_ng）
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target NetworkManager.service wpa_supplicant.service
+Wants=network-pre.target
+ConditionPathExists=/usr/local/sbin/tsf-wifi-reginit.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tsf-wifi-reginit.sh
+RemainAfterExit=yes
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.80"
+APP_VERSION = "3.2.81"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -618,15 +618,54 @@ def _write_each(paths, data):
 
 # OTA 配套脚本: (仓库相对路径, 设备文件名, 特征串, 最小字节数)
 # 旧版 OTA 只替换 sentry-viewer.py, 导致改了归档/同步脚本后老设备点"更新"永远不生效。
-OTA_SIDECARS = (
-    ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
+def _is_sy910():
+    """SY910 = RK3528 板 (机型串含 RK3528/SY910); 兜底看 mu300 工具集是否存在。"""
+    try:
+        with open("/proc/device-tree/model", "rb") as f:
+            m = f.read().replace(b"\x00", b"").decode("utf-8", "replace")
+    except OSError:
+        m = ""
+    if "RK3528" in m or "SY910" in m:
+        return True
+    if m and "ROCK 3A" in m:
+        return False
+    return os.path.isdir("/opt/mu300")
+
+
+# 两平台共用
+_OTA_SIDECARS_COMMON = (
     ("scripts/tesla-sync.sh", "tesla-sync.sh", b"#!/bin/sh", 200),
     ("scripts/usb-selfheal.sh", "usb-selfheal.sh", b"#!/bin/sh", 200),
-    ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
-    ("scripts/tsf-ap-sy910.sh", "tsf-ap.sh", b"#!/bin/sh", 1000),
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
 )
+# ROCK 3A (RK3568)
+_OTA_SIDECARS_ROCK3A = (
+    ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
+    ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-ap.sh", "tsf-ap.sh", b"#!/bin/sh", 500),
+)
+# SY910 (RK3528): 变体脚本 + 专有组件; 设备上的文件名不带 -sy910
+_OTA_SIDECARS_SY910 = (
+    ("scripts/tesla-gadget-sy910.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
+    ("scripts/tesla-img-sy910.sh", "tesla-img.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-check-sy910.sh", "tsf-check.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-ap-sy910.sh", "tsf-ap.sh", b"#!/bin/sh", 1000),
+    ("scripts/tsf-find-disk.sh", "tsf-find-disk.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-mount.sh", "tsf-mount.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-hotplug.sh", "tsf-hotplug.sh", b"#!/bin/sh", 1000),
+    ("scripts/tsf-refresh.sh", "tsf-refresh.sh", b"#!/bin/sh", 500),
+    ("scripts/tsf-hotspot.sh", "tsf-hotspot.sh", b"#!/bin/sh", 1000),
+    ("scripts/tsf-aic-init.sh", "tsf-aic-init.sh", b"#!/bin/sh", 200),
+    ("scripts/tsf-ts-watchdog.sh", "tsf-ts-watchdog.sh", b"#!/bin/sh", 200),
+    ("scripts/tesla-gadget-watch.sh", "tesla-gadget-watch.sh", b"#!/bin/sh", 500),
+    ("scripts/tesla-live-launch.sh", "tesla-live-launch.sh", b"#!/bin/sh", 100),
+    ("scripts/ap-portal.py", "ap-portal.py", b"import ", 500),
+    ("scripts/powerkey.py", "powerkey.py", b"import ", 1000),
+    ("scripts/tsf-config.py", "tsf-config.py", b"import ", 5000),
+)
+# tsf-wifi-reginit.sh 落在 /usr/local/sbin, 不属安装目录, 不参与 OTA 覆盖
+OTA_SIDECARS = _OTA_SIDECARS_COMMON + (_OTA_SIDECARS_SY910 if _is_sy910() else _OTA_SIDECARS_ROCK3A)
 
 
 def _ota_restart_live():

@@ -1,0 +1,14 @@
+[Unit]
+Description=TSL哨兵云 APP 设置网关
+After=network.target sentry-viewer.service
+Wants=sentry-viewer.service
+
+[Service]
+Type=simple
+ExecStart=/opt/tesla-sentry/bin/tsf-settings -listen 127.0.0.1:8097 -upstream http://127.0.0.1:80 -state /opt/tesla-sentry/tsf-settings-state.json -audit /opt/tesla-sentry/tsf-settings-audit.log
+Restart=always
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

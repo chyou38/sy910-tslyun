@@ -1,0 +1,13 @@
+[Unit]
+Description=Tesla gadget UDC watchdog (auto re-enumerate when car port wakes)
+After=tesla-gadget.service
+Wants=tesla-gadget.service
+[Service]
+Type=simple
+EnvironmentFile=-/etc/tesla-sentry.conf
+ExecStart=/bin/sh /opt/tesla-sentry/tesla-gadget-watch.sh
+Restart=always
+RestartSec=5
+Nice=10
+[Install]
+WantedBy=multi-user.target

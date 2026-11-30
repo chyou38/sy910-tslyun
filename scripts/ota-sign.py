@@ -17,15 +17,37 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SIDECARS = [
-    "scripts/tesla-gadget.sh",
+_SIDECARS_COMMON = [
     "scripts/tesla-sync.sh",
     "scripts/usb-selfheal.sh",
-    "scripts/tesla-img.sh",
-    "scripts/tsf-check.sh",
-    "scripts/tsf-ap-sy910.sh",
     "tesla-live-sync.py",
 ]
+_SIDECARS_ROCK3A = [
+    "scripts/tesla-gadget.sh",
+    "scripts/tesla-img.sh",
+    "scripts/tsf-check.sh",
+    "scripts/tsf-ap.sh",
+]
+_SIDECARS_SY910 = [
+    "scripts/tesla-gadget-sy910.sh",
+    "scripts/tesla-img-sy910.sh",
+    "scripts/tsf-check-sy910.sh",
+    "scripts/tsf-ap-sy910.sh",
+    "scripts/tsf-find-disk.sh",
+    "scripts/tsf-mount.sh",
+    "scripts/tsf-hotplug.sh",
+    "scripts/tsf-refresh.sh",
+    "scripts/tsf-hotspot.sh",
+    "scripts/tsf-aic-init.sh",
+    "scripts/tsf-ts-watchdog.sh",
+    "scripts/tesla-gadget-watch.sh",
+    "scripts/tesla-live-launch.sh",
+    "scripts/ap-portal.py",
+    "scripts/powerkey.py",
+    "scripts/tsf-config.py",
+]
+# 与 sentry-viewer.py 的 OTA_SIDECARS 一一对应; 本仓库默认 SY910
+SIDECARS = _SIDECARS_COMMON + _SIDECARS_SY910
 
 
 def payload(j):
@@ -39,6 +61,8 @@ def main():
                     help="Ed25519 私钥 PEM（不要提交到仓库）")
     ap.add_argument("--manifest", default=str(ROOT / "version.json"))
     ap.add_argument("--version", default="")
+    ap.add_argument("--platform", default="sy910", choices=["sy910", "rock3a", "both"],
+                    help="清单覆盖的机型 (默认 sy910)")
     args = ap.parse_args()
     if not args.key or not os.path.isfile(args.key):
         print("缺少私钥: 用 --key 或 TSF_OTA_SIGN_KEY 指定 Ed25519 私钥 PEM", file=sys.stderr)
@@ -47,8 +71,14 @@ def main():
     j = json.loads(mf.read_text(encoding="utf-8"))
     if args.version:
         j["version"] = args.version
+    if args.platform == "rock3a":
+        sidecars = _SIDECARS_COMMON + _SIDECARS_ROCK3A
+    elif args.platform == "both":
+        sidecars = _SIDECARS_COMMON + _SIDECARS_ROCK3A + _SIDECARS_SY910
+    else:
+        sidecars = _SIDECARS_COMMON + _SIDECARS_SY910
     hashes = {}
-    for rel in ["sentry-viewer.py"] + SIDECARS:
+    for rel in ["sentry-viewer.py"] + sidecars:
         p = ROOT / rel
         if not p.is_file():
             print("缺少文件: %s" % p, file=sys.stderr)

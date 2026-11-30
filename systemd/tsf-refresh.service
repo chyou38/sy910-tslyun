@@ -1,0 +1,14 @@
+[Unit]
+Description=SY910 tesla disk cache refresher (sync + drop_caches every 15s)
+After=mnt-tesla.service
+Wants=mnt-tesla.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/tesla-sentry.conf
+ExecStart=/bin/sh /opt/tesla-sentry/tsf-refresh.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

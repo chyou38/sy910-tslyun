@@ -1,0 +1,15 @@
+[Unit]
+Description=TSL哨兵云 系统状态缓存服务
+After=network.target
+Before=sentry-viewer.service
+Wants=sentry-viewer.service
+
+[Service]
+Type=simple
+ExecStart=/opt/tesla-sentry/bin/tsf-sysd -listen 127.0.0.1:8099 -log-dir /opt/tesla-sentry -unit sentry-viewer.service
+Restart=always
+RestartSec=3
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

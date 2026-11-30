@@ -1,0 +1,13 @@
+[Unit]
+Description=AIC8800D80 USB WiFi 初始化 (usb_modeswitch + vendor 驱动)
+After=network.target mnt-tesla.service
+Before=tsf-hotspot.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/tesla-sentry/tsf-aic-init.sh
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
