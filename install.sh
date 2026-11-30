@@ -145,6 +145,7 @@ for f in storage-use.sh storage-init.sh prepare-teslacam.sh mkexfat.py \
          ap-portal.py powerkey.py tsf-config.py \
          tsf-find-disk.sh tsf-hotplug.sh tsf-hotspot.sh tsf-mount.sh tsf-refresh.sh \
          tsf-aic-init.sh tsf-ts-watchdog.sh tesla-gadget-watch.sh tesla-live-launch.sh \
+         tsf-irq-affinity.sh \
          tesla-gadget.sh tesla-img.sh tsf-check.sh tsf-ap.sh; do
     cp "$SRC_DIR/scripts/$f" "$TSF_DIR/$f"
 done
@@ -372,7 +373,8 @@ sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/tsf-hotspot.service" > /e
 # 盘挂载/热插拔/缓存刷新/AIC 网卡/电源键/设置网关/系统状态/gadget 守护/网络引导/法规初始化
 for u in mnt-tesla.service tsf-hotplug.service tsf-refresh.service tsf-aic-init.service \
          tsf-powerkey.service tsf-settings.service tsf-sysd.service \
-         tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service; do
+         tesla-gadget-watch.service tsf-net-fallback.service tsf-wifi-reginit.service \
+         tsf-irq-affinity.service; do
     sed "s|/opt/tesla-sentry|$TSF_DIR|g" "$SRC_DIR/systemd/$u" > "/etc/systemd/system/$u"
 done
 # 镜像出现在数据盘时自动启动导出 (出厂部署即如此), 路径跟随本次安装的 TSF_IMG
@@ -395,7 +397,7 @@ systemctl daemon-reload
 systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
     tesla-gadget-watch.service \
     tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
-    tsf-powerkey.service tsf-settings.service tsf-sysd.service >/dev/null 2>&1
+    tsf-powerkey.service tsf-settings.service tsf-sysd.service tsf-irq-affinity.service >/dev/null 2>&1
 # 出厂部署里这几项是不自启的, 保持一致 (盘挂载/热插拔由 gadget-watch 与按需触发)
 systemctl disable mnt-tesla.service tsf-hotplug.service tsf-refresh.service \
     tsf-wifi-reginit.service >/dev/null 2>&1 || true

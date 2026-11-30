@@ -1,0 +1,11 @@
+[Unit]
+Description=TSL Sentry IO IRQ affinity (car write path on last CPU)
+After=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/tesla-sentry/tsf-irq-affinity.sh
+
+[Install]
+WantedBy=multi-user.target
