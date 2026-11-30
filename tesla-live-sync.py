@@ -411,9 +411,31 @@ def touch_write_cat():
         pass
 
 
+_PACE_CACHE = {"mtime": None, "on": False}
+
+
+def pace_on():
+    """归档限速开关(网页「行车锁」下方复选框, settings.json 的 archive_pace)。
+    开启时车机写盘期间每 MB 让出 0.15s, 优先保证车机写入; 关闭则全速归档与读取。
+    按 settings.json 的 mtime 缓存, 网页改完下一轮归档即生效。"""
+    try:
+        mt = os.stat(SETTINGS_FILE).st_mtime_ns
+    except OSError:
+        return False
+    if _PACE_CACHE["mtime"] != mt:
+        try:
+            with open(SETTINGS_FILE, encoding="utf-8") as f:
+                v = bool((json.load(f) or {}).get("archive_pace", False))
+        except Exception:
+            v = False
+        _PACE_CACHE["mtime"] = mt
+        _PACE_CACHE["on"] = v
+    return _PACE_CACHE["on"]
+
+
 def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
     """把镜像里的文件写到归档区, 返回写入字节数。
-    SY910: 行车/车机写入中照常全速搬运, 读取与归档均不限速。
+    SY910: 默认全速搬运; 网页开启「车机写入时限速归档」后, 车机写盘期间每 MB 让出 0.15s。
     hold 参数保留兼容旧调用, 不再触发整段暂停。
     allow_active=True: 仅给已确认停车哨兵的最新事件用, 不适用于 RecentClips/行车。"""
     if allow_active:
@@ -432,6 +454,9 @@ def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
                 if allow_active:
                     if not sentry_sync_allowed():
                         raise RuntimeError("停车哨兵状态未确认, 暂停搬运")
+                # 归档限速(网页可关): 开启且车机在写时, 每 MB 让出一小步, 不把整轮归档挂起
+                if pace_on() and _car_writing():
+                    time.sleep(0.15)
                 if not hold:
                     touch_write_cat()
                 pace_bytes = 0
@@ -1154,7 +1179,8 @@ def main():
             return 0
         log("在线同步启动: %s (簇 %dB, %d 簇)" % (IMG, exfat.cluster_size, exfat.cluster_count))
     else:
-        log("在线同步服务启动: SY910 行车/写入中照常全速归档 (只读搬运, 不限速)")
+        log("在线同步服务启动: SY910 行车/写入中照常归档 (只读搬运, %s)" %
+            ("限速已开: 每 MB 让 0.15s" if pace_on() else "全速不限速"))
     state = load_state()
     if args.once:
         # --once 必须与常驻服务走同一套约束: 先看挂载点(网页管理中/归档占用时 /archive

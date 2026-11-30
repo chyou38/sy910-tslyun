@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.85"
+APP_VERSION = "3.2.86"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1030,7 +1030,7 @@ def load_settings():
     d = {"auto_update": True, "update_channel": "stable", "ui_style": "default", "brand_name": "", "brand_logo": "",
          "archive_retention_days": 0, "archive_low_water_pct": 10, "preview_low_water_pct": 10,
          "lib_ttl_days": 7, "amap_key": "", "open_view": "all", "open_autoplay": True,
-         "drive_lock": True}
+         "drive_lock": True, "archive_pace": False}
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             j = json.load(f)
@@ -1089,6 +1089,9 @@ def load_settings():
             # 行车锁: 车机写入(行车中)时禁止读虚拟U盘镜像, 默认开
             if "drive_lock" in j:
                 d["drive_lock"] = bool(j["drive_lock"])
+            # 归档限速: 车机写入期间每 MB 让出 0.15s, 默认关(全速归档与读取)
+            if "archive_pace" in j:
+                d["archive_pace"] = bool(j["archive_pace"])
             st = str(j.get("ui_style") or "")
             if st in ("default", "apple", "claude", "pixel"):
                 d["ui_style"] = st
@@ -2871,6 +2874,8 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <div class="arc-clean-head"><b>行车锁</b><span class="ust-pill" id="drivelock-state">…</span></div>
       <label class="dlk"><input id="drivelock-on" type="checkbox" onchange="saveDriveLock()"><span>行车中锁定虚拟U盘</span></label>
       <div class="hint">车机写入时禁读虚拟U盘，停车自动解锁；归档区回放不受影响。</div>
+      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="archpace-on" type="checkbox" onchange="saveArchivePace()"><span>车机写入时限速归档</span></label>
+      <div class="hint" id="archpace-hint">勾选后车机写盘期间归档每 1MB 让出 0.15s（约 6.7MB/s），把 IO 优先留给车机；不勾则归档与读取全程全速。改动下一轮归档生效。</div>
     </div>
     <div id="storage-panel" class="storage-card">
       <div class="storage-head">
@@ -10054,6 +10059,10 @@ async function loadDriveLock() {
     DRIVE_LOCK_STATE = j;
     const cb = document.getElementById('drivelock-on');
     if (cb) cb.checked = !!j.on;
+    const pcb = document.getElementById('archpace-on');
+    if (pcb) pcb.checked = !!j.pace;
+    const ph = document.getElementById('archpace-hint');
+    if (ph) ph.style.color = j.pace ? '' : '#4cc38a';
     const st = document.getElementById('drivelock-state');
     if (st) {
       if (!j.on) { st.className = 'ust-pill off'; st.textContent = '已关闭'; }
@@ -10077,6 +10086,16 @@ async function saveDriveLock() {
   } catch (e) { toast('❌ 保存失败'); }
 }
 setInterval(loadDriveLock, 1000);
+/* 归档限速: 车机写盘期间每 MB 让出 0.15s; 关掉则全速 */
+async function saveArchivePace() {
+  const on = document.getElementById('archpace-on').checked;
+  try {
+    const j = await (await fetch('/api/drive_lock', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pace: on})})).json();
+    toast(j.ok ? (on ? '✅ 已开启归档限速（优先车机写入）' : '✅ 归档不限速（全速搬运）') : '❌ 保存失败');
+    loadDriveLock();
+  } catch (e) { toast('❌ 保存失败'); }
+}
 function goDir(d) {
   if (area === 'usb') {
     d = (d || '').trim().replace(/^\/+|\/+$/g, '');
@@ -14661,6 +14680,12 @@ def drive_lock_on():
     return bool(load_settings().get("drive_lock", True))
 
 
+def archive_pace_on():
+    """归档限速开关: 车机写盘期间每 MB 让出 0.15s(约 6.7MB/s), 优先车机写入。
+    默认关(全速归档与读取); 开关在网页「车机U盘」页行车锁下方。"""
+    return bool(load_settings().get("archive_pace", False))
+
+
 def car_active_for_usb():
     """车机近 CAR_ACTIVE_SEC 有写入且属于行车记录 -> True。
     停车哨兵/手动保存写入不算行车, 允许临时挂载 U 盘管理。
@@ -17967,6 +17992,7 @@ def app_overview():
         _state = write_cat_state()
         drive = {
             "on": drive_lock_on(),
+            "pace": archive_pace_on(),
             "locked": car_active_for_usb(),
             "car_writing": car_writing(),
             "sentry_writing": sentry_writing_only(),
@@ -22363,7 +22389,7 @@ class Handler(BaseHTTPRequestHandler):
             _sentry = sentry_writing_only()
             _lock = car_active_for_usb()
             _state = write_cat_state()
-            self._json({"on": drive_lock_on(), "locked": _lock,
+            self._json({"on": drive_lock_on(), "pace": archive_pace_on(), "locked": _lock,
                         "car_writing": _car,
                         "sentry_writing": _sentry,
                         "parked_recording": parked_recording(),
@@ -23532,10 +23558,20 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
-            on = bool(body.get("on", True))
-            save_settings({"drive_lock": on})
+            # 只改请求里带的键, 两个开关互不影响
+            patch = {}
+            if "on" in body:
+                patch["drive_lock"] = bool(body["on"])
+            if "pace" in body:
+                patch["archive_pace"] = bool(body["pace"])
+            if not patch:
+                self._json({"ok": False, "msg": "参数错误"}, 400)
+                return
+            save_settings(patch)
+            on = drive_lock_on()
+            pace = archive_pace_on()
             DRIVE_LOCK["on"] = on
-            self._json({"ok": True, "on": on, "locked": on and car_active_for_usb()})
+            self._json({"ok": True, "on": on, "pace": pace, "locked": on and car_active_for_usb()})
             return
         if path == "/api/amap/key":
             body = self._read_json()

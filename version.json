@@ -1,13 +1,14 @@
 {
-  "version": "3.2.85",
+  "version": "3.2.86",
   "date": "2026-11-30",
   "notes": [
-    "归档与读取取消限速：去掉车机写入期间每 MB 0.15s 的让步，镜像读取与归档搬运全程全速",
-    "哨兵优先通道与定时归档同步生效；停车确认、共享锁与心跳保活等安全机制保持不变"
+    "新增网页开关「车机写入时限速归档」：位于「车机U盘」页行车锁下方，勾选后车机写盘期间归档每 MB 让出 0.15s（约 6.7MB/s）优先车机写入",
+    "默认关闭（全速归档与读取）；开关写入 settings.json 的 archive_pace，下一轮归档即生效",
+    "行车锁与归档限速为两个独立开关，互不影响；停车哨兵确认与共享锁等安全机制保持不变"
   ],
   "sha256": {
-    "sentry-viewer.py": "b4a3b8d6567777adab378a9312400b5fac8d7664264d65fc79d4bd9e89281286",
-    "tesla-live-sync.py": "c39cbddc535f53e180d0ea4a5667d291dc7c2408ce026140b83e7fde14f5f8e0",
+    "sentry-viewer.py": "a68d13e2b391a00b9a06cfd6c53585d558f38fec8d14ff754ee051cac1de477b",
+    "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -25,5 +26,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "+d57e5AcpsttPl010NwDI5aWCIJQw3ojoS9//a3chQu1RofCSWHcO9VuAsp64MUR7PO0yiEWwB8orGnsl/XsCg=="
+  "sig": "42WsACvwd1B+L1O8wGoyH+D+14vD6hO80q9Smw8HG32MF1QwEV3JTtjhY0AIZReUhX+X62LI4ReAg5Se/o/0Dw=="
 }
