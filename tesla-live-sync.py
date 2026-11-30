@@ -413,7 +413,7 @@ def touch_write_cat():
 
 def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
     """把镜像里的文件写到归档区, 返回写入字节数。
-    SY910: 行车/车机写入中照常搬运, 每 MB 小让步 0.15s 给车机让 I/O, 不整段停。
+    SY910: 行车/车机写入中照常全速搬运, 读取与归档均不限速。
     hold 参数保留兼容旧调用, 不再触发整段暂停。
     allow_active=True: 仅给已确认停车哨兵的最新事件用, 不适用于 RecentClips/行车。"""
     if allow_active:
@@ -432,9 +432,6 @@ def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
                 if allow_active:
                     if not sentry_sync_allowed():
                         raise RuntimeError("停车哨兵状态未确认, 暂停搬运")
-                # SY910: 车机在写也只让一小步, 不把整轮归档挂起
-                if _car_writing():
-                    time.sleep(0.15)
                 if not hold:
                     touch_write_cat()
                 pace_bytes = 0
@@ -1157,7 +1154,7 @@ def main():
             return 0
         log("在线同步启动: %s (簇 %dB, %d 簇)" % (IMG, exfat.cluster_size, exfat.cluster_count))
     else:
-        log("在线同步服务启动: SY910 行车/写入中照常归档 (只读搬运, 每 MB 小让步)")
+        log("在线同步服务启动: SY910 行车/写入中照常全速归档 (只读搬运, 不限速)")
     state = load_state()
     if args.once:
         # --once 必须与常驻服务走同一套约束: 先看挂载点(网页管理中/归档占用时 /archive

@@ -1,16 +1,13 @@
 {
-  "version": "3.2.84",
+  "version": "3.2.85",
   "date": "2026-11-30",
   "notes": [
-    "预缓冲额度 30G 调整为 15G（水位清理与归档预留同步生效）",
-    "界面额度文案同步更新；两处额度常量合并为单一来源",
-    "仓库独立化：只保留 SY910 一套文件与服务清单，不再做机型分派；重装/刷机只按 SY910 形态复现",
-    "仓库文件名统一为设备上的原名（tesla-gadget.sh / tesla-img.sh / tsf-check.sh / tsf-ap.sh / tsf-hotspot.service），不再带机型后缀",
-    "OTA 配套脚本清单同步为 17 项，去掉设备上不存在的历史脚本；更新只覆盖本机实际运行的文件"
+    "归档与读取取消限速：去掉车机写入期间每 MB 0.15s 的让步，镜像读取与归档搬运全程全速",
+    "哨兵优先通道与定时归档同步生效；停车确认、共享锁与心跳保活等安全机制保持不变"
   ],
   "sha256": {
-    "sentry-viewer.py": "6eedd150283c97782aa04e6ee122d92943eebf94f860348debf45f38d410679a",
-    "tesla-live-sync.py": "d82e5ea36568f1b4887be78eb183ffaacea110892386dc335ee20417a0d832d8",
+    "sentry-viewer.py": "b4a3b8d6567777adab378a9312400b5fac8d7664264d65fc79d4bd9e89281286",
+    "tesla-live-sync.py": "c39cbddc535f53e180d0ea4a5667d291dc7c2408ce026140b83e7fde14f5f8e0",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -28,5 +25,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "eu8LsxcxrAV5sVN+lWBDSZNAdsk+7+PJ97Z55yFqv9d/Nu0bq4/gFdI46PPOaCq7ixXsX9+sr9OKVcUBRx9ACg=="
+  "sig": "+d57e5AcpsttPl010NwDI5aWCIJQw3ojoS9//a3chQu1RofCSWHcO9VuAsp64MUR7PO0yiEWwB8orGnsl/XsCg=="
 }
