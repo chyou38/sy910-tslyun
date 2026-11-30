@@ -7,5 +7,26 @@
     "OTA 配套脚本清单同步为 17 项，去掉设备上不存在的历史脚本；更新只覆盖本机实际运行的文件",
     "安装器机型校验收紧：非 RK3528 环境直接提示不适用，避免误装到别的硬件；网络配置不再套用其它机型模板",
     "文档只保留 SY910 系统基线（docs/SY910-系统基线.md），安装说明与更新源地址全部指向本仓库"
-  ]
+  ],
+  "sha256": {
+    "sentry-viewer.py": "d7862bb6201482bc7595118cddfc298c9c875b63f5fab52110c3cb29517da9cf",
+    "tesla-live-sync.py": "d82e5ea36568f1b4887be78eb183ffaacea110892386dc335ee20417a0d832d8",
+    "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
+    "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
+    "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
+    "scripts/tsf-ap.sh": "21bb46c39d89628d64bc23a4d15e4c3392a257911c95e21d2b121ebca10044bc",
+    "scripts/tsf-find-disk.sh": "0041e3ee7235096f37097abc37d939a8058adb9ae94ea99b325834d31b200a0b",
+    "scripts/tsf-mount.sh": "a137a6ea61a185bfbc62d7ee64305234ba80f7258c447c70a0206742826a9e68",
+    "scripts/tsf-hotplug.sh": "4ba54c4467d3c947aee752b9b3a612a9dd5a813fbcdbab0be70488567d94e65a",
+    "scripts/tsf-refresh.sh": "417158fdccd42044914470cbab1308b2a84ee0079a8f23b098336de4528571ba",
+    "scripts/tsf-hotspot.sh": "1ec85aa4ee45afa9e8608a2210f9d2b2086a810d996e97b5bbfdbbef534db3ee",
+    "scripts/tsf-aic-init.sh": "30b5b80f492da7ddaeaaad053f7e1a1329e84de1a5c39d226911bfd8a45a064f",
+    "scripts/tsf-ts-watchdog.sh": "e77f34cae2cec781cde4c30359548827721a55add08c5ae3aefb533e8e5d3f69",
+    "scripts/tesla-gadget-watch.sh": "d761799498e9ae6d5d8301ad8d80cc128b5ba3ab8acd57dee43e8fe2eaeafffd",
+    "scripts/tesla-live-launch.sh": "689b0e4456236856dfad8978f80441795e0522d0bc72b3c6b3132b5b15cb3e9b",
+    "scripts/ap-portal.py": "274a9834b7d624194baa6f18394abe308c88e7eda5b19ab5524b5e8bc4e24ba0",
+    "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
+    "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
+  },
+  "sig": "Z/vUdg4qnj2k0lNsyv7F0eAPR9HTk1pF+txTZVUcFMRb0IWITOtL9ovPWXj9nSoZ2+VU0aAzbTLtZfhHif1fBw=="
 }
