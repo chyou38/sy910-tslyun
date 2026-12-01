@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.116"
+APP_VERSION = "3.2.117"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -14235,8 +14235,8 @@ def serve_file(self, fp, head_only=False, inline=False):
 
 
 LIVE_SCRIPT = "tesla-live-sync.py"
-LIVE_LOG = "/root/tesla-live.log"
-LIVE_STATE = "/root/.tesla-live-state.json"
+LIVE_LOG = os.environ.get("TSF_LIVE_LOG") or "/root/tesla-live.log"
+LIVE_STATE = os.environ.get("TSF_LIVE_STATE") or "/root/.tesla-live-state.json"
 
 
 def _proc_running(needle):
@@ -21852,6 +21852,8 @@ def _comp_produce(job):
         job["size"] = size
         job["faststart"] = bool(ok)
         job["state"] = "done"
+        _comp_dbg("produce done %s %.1fs %dB dur=%.1fs" % (
+            os.path.basename(cfile), time.time() - (COMP_ACTIVE.get("since") or time.time()), size, dur))
         try:
             _comp_cache_cleanup(protect=os.path.abspath(cfile))
         except Exception:
@@ -21859,6 +21861,7 @@ def _comp_produce(job):
     except Exception as ex:
         job["state"] = "error"
         job["err"] = str(ex)[:200]
+        _comp_dbg("produce fail %s: %s" % (os.path.basename(cfile), str(ex)[:160]))
         try:
             if os.path.isfile(cpart):
                 os.unlink(cpart)
@@ -21989,8 +21992,13 @@ def _composite_cmd(paths, qv, tail=0.0):
         fc.append("[%d:v]scale_rkrga=w=%d:h=%d:force_original_aspect_ratio=disable:reset_sar=1,"
                   "hwdownload,format=nv12,fps=24,setsar=1[v%d]"
                   % (i, cw, ch, i))
-    fc.append("".join("[v%d]" % i for i in range(len(paths))) +
-              "xstack=inputs=%d:layout=%s:fill=black[vout]" % (len(paths), layout))
+    if len(paths) == 1:
+        # ffmpeg 的 xstack 至少要 2 个输入; 单路直接用 null 收尾,
+        # 否则 ffmpeg 立刻报错退出, 请求会白等到超时后返回「合成未就绪」。
+        fc.append("[v0]null[vout]")
+    else:
+        fc.append("".join("[v%d]" % i for i in range(len(paths))) +
+                  "xstack=inputs=%d:layout=%s:fill=black[vout]" % (len(paths), layout))
     # 恒定质量(CQP)替代固定码率: rkmpp 没有 crf, 用 rc_mode=2 + qp 区间; 小画面同等画质更省,
     # 大画面限制 QP 上下限避免糊或爆码率
     # 画布统一 1440x620 后各档只剩"源清晰度"差异, QP 固定 25 就够;
