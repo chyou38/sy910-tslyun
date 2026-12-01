@@ -10,7 +10,7 @@
 
 [中文](README.md) | **English**
 
-**V3.2.75** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for SY910 (RK3528) only.
+**V3.2.165** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for SY910 (RK3528) only.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.7+](https://img.shields.io/badge/python-3.7%2B-3776AB.svg)](https://www.python.org/)
@@ -84,6 +84,15 @@ This repository serves **SY910 (RK3528) only**, with its own release history and
 | 🛡 Robustness | Journaled ext4 archive, boot-time self-check, service auto-restart, automatic LUN re-attach via `*/2` cron after eject, recovery from power loss. The repo also ships an optional `scripts/tsf-watch.sh`: a 10-second heartbeat with local `/opt/tesla-sentry/watch.log`. It **does not push the CmaFree low-watermark alert to Feishu by default** (0–1 MB is normal on RK3528); set `TSF_WATCH_ALERT_CMA=1` in the service environment to restore it. |
 
 ---
+
+## What's new in v3.2.157-v3.2.165 (2026-12-01)
+
+- Fixed derived clips being deleted as "source missing": unified `_src_exists()` (understands flat `RecentClips`), cleanup and stats no longer drop freshly transcoded variants.
+- `derived_cleanup` now checks the image path; `HEAD /media` resolves the derived variant first so the player no longer gives up on the original file size.
+- Rate limits now follow the drive lock: lock off = full speed; lock on = 12MB/s reads, 5MB/s while the car is writing, ~6.7MB/s cache pacing.
+- New **Drive Performance Mode** switch in Personalize -> Car USB -> Drive Lock (`drive_perf` in `settings.json`): all four cores, transcode concurrency 3, 4 encoder threads, ffmpeg nice 5; the concurrency gate switches at runtime, no restart needed.
+- Drive lock now only blocks connecting/mounting the virtual USB drive; online reading, playback and preview always work.
+- Version 3.2.165, OTA manifest re-signed.
 
 ## What's new in v3.2.56 (2026-11-28)
 
