@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.199"
+APP_VERSION = "3.2.200"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -20908,7 +20908,8 @@ def ov_thumb(cat, name):
             if use:
                 picked.append(use)
         if len(picked) < 2:
-            return None
+            # 派生不足两路: 用第一路直接抽一张封面(没有派生就原片单帧), 保证列表有图
+            return thumb_file(srcs[files[0]], 1.0, kind="list", force=True, gen=True)
         n = len(picked)
         cols = 3 if n >= 5 else 2
         W, H = 320, 240
@@ -25477,8 +25478,8 @@ class Handler(BaseHTTPRequestHandler):
             ss_t = 1.0
         # 只从派生档抽帧; 没有派生就给 404, 绝不在请求里读 78MB 原片
         # (原片抽一帧要 15 秒, 列表一屏几十张缩略图会把页面拖死, 也抢车机写盘带宽)
-        fast = any(_variant_ready(fp, vq) for vq in ("360p", "240p", "480p"))
-        out = thumb_file(fp, ss_t, gen=fast)
+        # 用户要求: 没有 360p 派生也直接用原片抽一帧；单帧硬解 + THUMB_SEM 限流，不再给 404。
+        out = thumb_file(fp, ss_t, gen=True)
         if not out:
             self._send(404, b"no thumb")
             return
