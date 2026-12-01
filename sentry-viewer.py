@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.193"
+APP_VERSION = "3.2.194"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -15600,7 +15600,11 @@ VPU_TRANSCODE = os.environ.get("TSF_VPU_TRANSCODE", os.path.join(RUNTIME_DIR, "t
 #   78%/400%(约 0.8 核/路里的大部分是 demux/mux), 所以"四核"并不等于"只能四路",
 #   也不意味着堆到十几路更快。6 槽 = 最好时延 + 已饱和吞吐, 故空闲仍定 6。
 #   48 个作业全程 mpp_buffer NULL / lockup / rkvenc 报错均为 0 (CMA 128M 时约 2~6 条/分钟)。
-Q_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_TR_CODES", "6")))
+# 4 核 RK3528 上 6 路并发转码会把 load 冲到 10+，播放和 SSH 都卡；
+# 默认按“核数-1”封顶（4 核=3 路，8 核=4 路），前台点播排队而不是一起抢 CPU。
+# 仍可用 TSF_TR_CODES 覆盖，排查/性能模式时再放开。
+_TR_CONC_DEFAULT = str(max(2, min(4, (os.cpu_count() or 4) - 1)))
+Q_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_TR_CODES", _TR_CONC_DEFAULT)))
 USER_TRANS = [0]      # 正在排队/占用转码槽的用户请求数; 后台预热看到 >0 就让位
 RES_MAX = 4 * 1024 * 1024 * 1024  # 清晰度缓存上限 4GB(外接盘 445G 可用, 1080p 档体积翻倍)
 
@@ -18858,6 +18862,14 @@ def _scale16(sw, sh, bw, bh):
 def _variant_path(fp, qv, seconds=0, legacy=False):
     """派生副本的可读路径: <缓存区>/derived/<分类>/<事件>/<片段名>.<档位>[.pN].mp4
     缓存区不再存原片, 派生文件按片段名直接对得上镜像, 清理时可整目录按清单对齐。"""
+    # 2026-12-01: 严禁拿派生文件再派生。旧版若调用方把 derived/xxx.360p.p30.mp4
+    # 当源传入，_src_rel 会返回 derived/...，再拼一层就生成 derived/derived/...
+    # 并递归转码把 4 核 CPU 打满；这里直接拒绝，调用方回退到原文件。
+    try:
+        if os.path.realpath(str(fp)).startswith(os.path.realpath(DERIVED_DIR) + os.sep):
+            return ""
+    except Exception:
+        pass
     rel = _src_rel(fp)
     if not rel:
         return ""
@@ -19646,7 +19658,10 @@ def prewarm_loop():
                 full_busy = any(k[2] == 0 for k in _VARIANT_JOBS)
             # USBGUARD 写入门禁已放开(用户要求): 车机写入时预缓冲照跑,
             # 读镜像走 5MB/s 让路档, 写入仍优先但不阻断派生生成
-            if playing or full_busy or play_hold_active():
+            # 2026-12-01: 只要用户转码/媒体流还在跑，后台预缓冲也必须让路，
+            # 否则 4 核上 5 路 ffmpeg 叠加会把手机播放拖到几 MB/s。
+            if (playing or full_busy or play_hold_active()
+                    or USER_TRANS[0] > 0 or MEDIA_ACTIVE[0] > 0):
                 time.sleep(15)
                 continue
             with _PREWARM_PICK_LOCK:
