@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.98"
+APP_VERSION = "3.2.99"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -21207,9 +21207,8 @@ def _comp_cache_key(paths, qv):
             h.update(("%s|%d|%d|" % (fp, st.st_size, st.st_mtime)).encode())
         except OSError:
             h.update(fp.encode())
-    # 画布已统一 1440x620 -> 现改 2 列 3 行(960x930), 各档产物完全相同 -> key 不分档,
-    # 用户来回切 360p/480p/720p 直接命中同一份缓存, 不再每次都重合成一遍。
-    h.update(("|g3|%d" % len(paths)).encode())
+    # 画布统一 1440x620, 各档产物完全相同 -> key 不分档, 切档直接命中同一份缓存。
+    h.update(("|g|%d" % len(paths)).encode())
     return h.hexdigest()[:24]
 
 def _comp_pool_of(paths):
@@ -21718,11 +21717,10 @@ def _comp_produce(job):
         USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
 
 
-# 边看边合成的播放流统一画布: 单格 480 宽, 6 路按 2 列 3 行拼成 960x930(近似方形)。
+# 边看边合成的播放流统一画布: 单格 480 宽, 6 路 3 列 2 行拼成 1440x620。
 # 实测(2026-12-01, 盒子 192.168.100.7): 6 路 4K 硬解 + RGA + 硬编在 RK3528 上只有 1.30x 实时,
 # 单格 640(1920x828) 时拉流实测恰好 1.0x —— 边合成边播没有一帧余量, 必然卡。
 # 单格收到 480 后编码像素降约 44%, 配合输入优先 360p/480p 变体, 实测能到 1.5~2.4x。
-# 6 路改 2 列 3 行: 手机上竖屏时画面高度约翻一倍, 不再是细扁条。
 # 只影响播放流; 导出(合成视频/打包)仍走 _export_worker 自己的尺寸, 画质不变。
 COMP_PLAY_CELL_W = 480
 
@@ -21752,10 +21750,9 @@ def _composite_layout(n, cw, ch):
         return "0_0|%d_0|%d_%d" % (cw, cw // 2, ch), cw * 2, ch * 2
     if n == 4:
         return "0_0|%d_0|0_%d|%d_%d" % (cw, ch, cw, ch), cw * 2, ch * 2
-    # 6 路: 2 列 3 行 —— 手机竖屏下画布 960x930 近似方形, 比原来 3x2 的 1440x620 扁条
-    # 大得多(屏幕上高度从 172pt 涨到约 390pt), 之前"框太小"就是横排扁条造成的。
-    return "0_0|%d_0|0_%d|%d_%d|0_%d|%d_%d" % (
-        cw, ch, cw, ch, ch * 2, cw, ch * 2), cw * 2, ch * 3
+    # 6 路固定 3 列 2 行(长方形格子, 画布 1440x620), 保持用户熟悉的排布。
+    return "0_0|%d_0|%d_0|0_%d|%d_%d|%d_%d" % (
+        cw, cw * 2, ch, cw, ch, cw * 2, ch), cw * 3, ch * 2
 
 
 def _media_fp(p):
