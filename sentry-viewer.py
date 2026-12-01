@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.101"
+APP_VERSION = "3.2.102"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -7078,8 +7078,13 @@ let liveFailN = 0;   /* 连续检查失败次数: 上行被视频占满时偶发
 let liveUserPaused = false;   /* 用户主动按过暂停: 多路全景不要自动给他恢复 */
 let liveCompFallback = false; /* 全景合成失败一次后本次浏览就退回六路原生, 不再反复试 */
 function liveQv() { return liveQ || curQ || 'orig'; }
-function liveCompositeUrl(list, q) {
-  return '/api/composite/stream?' + list.map(v => 'p=' + encodeURIComponent(v.url)).join('&') + '&q=' + encodeURIComponent(q);
+/* 准实时: 只合成片段的最后 LIVE_TAIL 秒 —— 六路各自定位到自己的末尾再拼,
+   点开看到的就是"刚刚", 而不是十分钟前那段的一开头。 */
+const LIVE_TAIL = 15;
+function liveCompositeUrl(list, q, tail) {
+  let u = '/api/composite/stream?' + list.map(v => 'p=' + encodeURIComponent(v.url)).join('&') + '&q=' + encodeURIComponent(q);
+  if (tail && tail > 0) u += '&tail=' + tail;
+  return u;
 }
 /* 全景 = 服务端合成一条流: 盒子只跑一个 ffmpeg 进程, 浏览器只拉一路, 不用 6 路抢上行 */
 /* 六路合成在盒子上约 1.3x 实时供给(4K 硬解六路是瓶颈), 直接开播等于边播边等,
@@ -7124,7 +7129,7 @@ function liveCompositePlay(list, ev) {
   }, { once: true });
   vid.addEventListener('error', fail, { once: true });
   vid._lvBase = ''; vid._lvSwapped = true;   /* 合成流不做 20 秒档替换 */
-  vid.src = liveCompositeUrl(list, lvGridQ());
+  vid.src = liveCompositeUrl(list, lvGridQ(), LIVE_TAIL);
   try { vid.load(); } catch (e) {}
   setTimeout(() => { if (!vid.isConnected) return; if (vid.readyState < 1) fail(); }, 9000);
 }
@@ -21196,7 +21201,7 @@ COMP_EV_MAX = int(os.environ.get("TSF_COMP_EV_MAX") or 6 * 1024 * 1024 * 1024)
 COMP_CACHE_MAX = COMP_BR_MAX + COMP_EV_MAX   # 兼容旧字段(合计)
 
 
-def _comp_cache_key(paths, qv):
+def _comp_cache_key(paths, qv, tail=0.0):
     # v4: 路径先排序再算 key —— 预热线程按文件名排序、前端按 camSort 顺序传,
     #     同一段必须算出同一个 key, 否则预热白做、播放永远命中不了。
     # v3: 落盘后再 remux faststart(可拖动) 且带 offset sidecar, 旧缓存不能混用
@@ -21209,6 +21214,9 @@ def _comp_cache_key(paths, qv):
             h.update(fp.encode())
     # 画布统一 1440x620, 各档产物完全相同 -> key 不分档, 切档直接命中同一份缓存。
     h.update(("|g|%d" % len(paths)).encode())
+    # 只取末尾与整段是两份不同产物, key 必须分开
+    if tail and float(tail) > 0:
+        h.update(("|t%.0f" % float(tail)).encode())
     return h.hexdigest()[:24]
 
 def _comp_pool_of(paths):
@@ -21224,17 +21232,17 @@ def _comp_pool_of(paths):
     return "br"
 
 
-def _comp_candidates(paths, qv):
+def _comp_candidates(paths, qv, tail=0.0):
     """同一个 key 的两个候选: 先本池, 再另一池(兼容分池前的旧缓存)。"""
-    key = _comp_cache_key(paths, qv) + ".mp4"
+    key = _comp_cache_key(paths, qv, tail) + ".mp4"
     ev = os.path.join(COMP_EV_DIR, key)
     br = os.path.join(COMP_CACHE_DIR, key)
     return (ev, br) if _comp_pool_of(paths) == "ev" else (br, ev)
 
 
-def _comp_cache_file(paths, qv):
+def _comp_cache_file(paths, qv, tail=0.0):
     """该段该档应写入的缓存文件(按池)。"""
-    return _comp_candidates(paths, qv)[0]
+    return _comp_candidates(paths, qv, tail)[0]
 
 
 def _compcache_used(pool=""):
@@ -21401,7 +21409,7 @@ def _comp_prio(qv):
     return COMP_PRIO.get(qv, 2)
 
 
-def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0):
+def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0):
     """登记一个合成任务; 同 key 已在队列/在跑就直接复用。
 
     低档插队(360p/480p 优先于 720p/1080p/orig); 队列里已有高档在跑超过 5 秒,
@@ -21421,7 +21429,8 @@ def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0):
         job = {"key": cfile, "state": "queued", "paths": list(paths), "qv": qv,
                "cfile": cfile, "part": cpart, "offset": float(offset or 0.0),
                "dur": 0.0, "size": 0, "err": "", "faststart": False, "ts": time.time(),
-               "prio": _comp_prio(qv), "preempted": False}
+               "prio": _comp_prio(qv), "preempted": False,
+               "tail": float(tail or 0.0)}
         COMP_JOBS[cfile] = job
         COMP_SEQ[0] += 1
         COMP_QUEUE.append((job["prio"], COMP_SEQ[0], cfile))
@@ -21568,7 +21577,7 @@ def _comp_produce(job):
         logpath = logf.name
         # 车机写的是同一块盘(虚拟U盘镜像就在归档盘上): CPU 降级 + IO 最低优先级,
         # 每写 8MB 检测到车机在写就再让 0.25s, 保证 U 盘写入永远第一优先。
-        cmd = list(car_cpu_prefix()) + ["nice", "-n", "10"] + _composite_cmd(paths, qv)
+        cmd = list(car_cpu_prefix()) + ["nice", "-n", "10"] + _composite_cmd(paths, qv, job.get("tail") or 0.0)
         if os.path.isfile("/usr/bin/ionice"):
             cmd = ["ionice", "-c", "2", "-n", "7"] + cmd
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, bufsize=0,
@@ -21767,7 +21776,7 @@ def _media_fp(p):
     return fp if os.path.isfile(fp) else ""
 
 
-def _composite_cmd(paths, qv):
+def _composite_cmd(paths, qv, tail=0.0):
     qv = qv if qv in ("360p", "480p", "720p", "1080p", "orig") else "360p"
     cw, ch = _composite_dims(qv)
     # 黑带根因: scale_rkrga 默认等比(decrease), 480x310 的源缩完实际高只有 ~310,
@@ -21783,11 +21792,20 @@ def _composite_cmd(paths, qv):
     layout, ow, oh = _composite_layout(len(paths), cw, ch)
     cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
     for fp in paths:
-        # 低清完整档优先当输入: 6 路 4K 硬解是最大瓶颈, 变体单格已 <= 画布, 不损画质
-        src = _comp_src(fp, qv)
+        # 低清完整档优先当输入: 6 路 4K 硬解是最大瓶颈, 变体单格已 <= 画布, 不损画质。
+        # 但只要"末尾"时一律退回原片: preview 短档只有前 30 秒, 拿它算末尾会定位到片段中段。
+        src = fp if (tail and float(tail) > 0) else _comp_src(fp, qv)
+        ss = 0.0
+        if tail and float(tail) > 0:
+            try:
+                ss = max(0.0, float(probe_duration(src) or 0.0) - float(tail))
+            except Exception:
+                ss = 0.0
         cmd += ["-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
-                "-probesize", "32768", "-analyzeduration", "0",
-                "-i", src]
+                "-probesize", "32768", "-analyzeduration", "0"]
+        if ss > 0:
+            cmd += ["-ss", "%.3f" % ss]          # 输入侧定位, 直接跳到片段末尾
+        cmd += ["-i", src]
     fc = []
     for i in range(len(paths)):
         fc.append("[%d:v]scale_rkrga=w=%d:h=%d:force_original_aspect_ratio=disable:reset_sar=1,"
@@ -21805,9 +21823,12 @@ def _composite_cmd(paths, qv):
             "-qp_init", str(qp), "-qp_max", str(qp + 4), "-qp_min", str(qp - 4),
             "-pix_fmt", "yuv420p", "-g", "36", "-flush_packets", "1"]
     try:
-        dur = probe_duration(paths[0])
-        if dur and dur > 0:
-            cmd += ["-t", "%.3f" % dur]
+        if tail and float(tail) > 0:
+            t = float(tail)
+        else:
+            t = float(probe_duration(paths[0]) or 0.0)
+        if t > 0:
+            cmd += ["-t", "%.3f" % t]
     except Exception:
         pass
     cmd += ["-movflags", "frag_keyframe+empty_moov+default_base_moof",
@@ -22365,6 +22386,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "bad path"}, 400)
                 return
             paths.append(fp)
+        try:
+            tail = float((qs.get("tail") or ["0"])[0] or 0)
+        except ValueError:
+            tail = 0.0
+        # 只取最新片段末尾: 前端默认传 tail=15, 六路各自定位到最后 15 秒再拼
+        if tail < 0:
+            tail = 0.0
+        if tail > 60:
+            tail = 60.0
         qv = (qs.get("q") or ["360p"])[0]
         if qv not in ("360p", "480p", "720p", "1080p", "orig"):
             qv = "360p"
@@ -22390,12 +22420,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 os.makedirs(COMP_CACHE_DIR, exist_ok=True)
                 os.makedirs(COMP_EV_DIR, exist_ok=True)
-                for cand in _comp_candidates(paths, qv):
+                for cand in _comp_candidates(paths, qv, tail):
                     if os.path.isfile(cand) and os.path.getsize(cand) > 1024:
                         cfile = cand
                         break
                 if not cfile:
-                    cfile = _comp_cache_file(paths, qv)
+                    cfile = _comp_cache_file(paths, qv, tail)
             except OSError:
                 cfile = ""
             if cfile and os.path.isfile(cfile) and os.path.getsize(cfile) > 1024:
@@ -22416,7 +22446,7 @@ class Handler(BaseHTTPRequestHandler):
             cfile = os.path.join(base, "stream-%s.mp4" % hashlib.sha1(
                 ("|".join(paths) + "|" + qv).encode()).hexdigest()[:16])
         cpart = "%s.%d.part" % (cfile, os.getpid())
-        job = _comp_enqueue(paths, qv, cfile, cpart, off)
+        job = _comp_enqueue(paths, qv, cfile, cpart, off, tail)
         _comp_dbg("enqueue %s state=%s off=%s" % (os.path.basename(cfile), job.get("state"), off))
         if (job.get("state") == "done" and os.path.isfile(cfile)
                 and os.path.getsize(cfile) > 1024):
