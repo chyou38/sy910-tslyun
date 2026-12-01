@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.105"
+APP_VERSION = "3.2.106"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2197,6 +2197,10 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvtitle { font-weight:600; font-size:14.5px; flex:1; min-width:0; line-height:1.35; }
 .lvtitle small { display:inline; font-size:12px; font-weight:400; margin-left:6px; }
 .lvstatus { font-size:12px; color:var(--muted); text-align:right; max-width:34%; line-height:1.4; word-break:break-all; }
+/* 全景模式胶囊: 一眼看出这路是盒子合成一条流, 还是每路各拉原生 */
+.lvmode { flex:0 0 auto; font:inherit; font-size:12px; line-height:1; padding:6px 12px; border-radius:999px;
+  cursor:pointer; font-weight:700; color:#9df2bd; background:#123a24; border:1px solid #2e6b45; }
+.lvmode.nat { color:#ffd7a8; background:#3a2a12; border-color:#6b4e2e; }
 /* 画质胶囊: 和总览"6 路同步 / 360p"同样式, 点一下升一档 */
 .lvqbtn { flex:0 0 auto; font:inherit; font-size:13px; line-height:1; padding:7px 14px; border-radius:999px;
   cursor:pointer; color:#9df2bd; background:#123a24; border:1px solid #2e6b45; font-weight:700; font-variant-numeric:tabular-nums; }
@@ -2719,6 +2723,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
 <div class="livep" id="livep">
   <div class="lvtop">
     <span class="lvtitle">📡 准实时浏览 <small style="color:#7d8894;font-weight:400">延时约 1~2 分钟</small></span>
+    <button class="lvmode" id="lv-mode" onclick="lvToggleMode(event)">服务端合成</button>
     <span class="lvstatus" id="lv-status"></span>
   </div>
   <div class="lvbody">
@@ -7128,6 +7133,42 @@ function lvBigPlay(ev) {
   else lvBufferThenPlay(v);
 }
 
+/* 全景取流模式: 服务端合成(盒子一条流) / 每路原生(浏览器各拉一条)
+   用户可在准实时浏览标题栏那颗胶囊上点一下切换 */
+let liveForceNative = false;
+function lvModeSync(kind, n) {
+  const b = document.getElementById('lv-mode');
+  if (!b) return;
+  if (kind === 'single') { b.style.display = 'none'; return; }
+  b.style.display = '';
+  const nat = (kind === 'native');
+  b.classList.toggle('nat', nat);
+  if (nat) b.textContent = (n >= 5 ? '六路原生' : n === 4 ? '四路原生' : n === 3 ? '三路原生' : '双路原生');
+  else b.textContent = '服务端合成';
+  b.title = nat
+    ? '当前: 每路各拉一条原生视频, 上行占用高 — 点一下改回服务端合成'
+    : '当前: 盒子合成一条流, 上行只占一路 — 点一下改成每路原生';
+}
+function lvToggleMode(ev) {
+  if (ev) { try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {} }
+  const list = liveVidsForMode();
+  if (list.length < 2) return;
+  liveForceNative = !liveForceNative;
+  liveCompFallback = false;            /* 切回合成时清掉自动回退标记, 否则永远停留在原生 */
+  if (liveEv) renderLive(liveEv);
+}
+/* 当前视角对应的视频列表(给模式判断用, 不依赖 DOM) */
+function liveVidsForMode() {
+  if (!liveEv) return [];
+  const vids = camSort(liveEv.videos || []);
+  if (liveCam === '__all') return vids;
+  if (liveCam === '__quad') {
+    const Q = ['front', 'left_repeater', 'back', 'right_repeater'];
+    return Q.map(c => vids.find(v => v.cam === c)).filter(Boolean);
+  }
+  return [];
+}
+
 /* 点画面: 全屏走悬浮条显隐, 非全屏切换播放/暂停 */
 function lvTap(ev) {
   const p = document.getElementById('livep');
@@ -7424,7 +7465,9 @@ function renderLive(ev) {
   if (liveCam === '__all' || liveCam === '__quad') {
     const list = (liveCam === '__quad' ? quadVids : vids);
     /* 全景优先走服务端合成: 一条流顶 6 路, 上行从 6 份降到 1 份 */
-    if (!liveCompFallback && list.length >= 2) {
+    const useComp = (!liveCompFallback && !liveForceNative && list.length >= 2);
+    lvModeSync(useComp ? 'comp' : 'native', list.length);
+    if (useComp) {
       liveCompositePlay(list, ev);
     } else {
       vid.style.display = 'none';
@@ -7434,6 +7477,7 @@ function renderLive(ev) {
     }
   } else {
     clearLiveGrid();
+    lvModeSync('single');
     lvQSync();
     vid.style.display = '';
     if (stage) stage.style.display = '';
