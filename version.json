@@ -1,13 +1,13 @@
 {
-  "version": "3.2.119",
+  "version": "3.2.120",
   "date": "2026-12-01",
   "notes": [
-    "自愈狗: 静默重插计时以「本次连上」为起点, 旧镜像 mtime 不再被当成近期写入(避免一连上就弹盘)",
-    "自愈狗: 介质重插执行前二次确认车机没在写盘(1秒缓存窗口兜底)",
-    "虚拟U盘只读口径: 自动链路对虚拟盘只读, 不写盘, 写入只发生在归档"
+    "修: 自愈狗「稳定3秒」判据恒为 False(last_ok 被每 tick 刷新), 内核复位事件一直没生效",
+    "自愈狗静默两段式: 首轮只弹/插介质, 仍不写则第二轮解绑/重绑 UDC 完整重枚举(实测车机半挂时只有重枚举能救回)",
+    "静默阈值 4 分钟 -> 2 分钟, 重试间隔 10 分钟 -> 3 分钟"
   ],
   "sha256": {
-    "sentry-viewer.py": "2e3a90c07ed3bc2dbc8db31dc6cf2d0a89bd23c858152a1140e4701aad609c2b",
+    "sentry-viewer.py": "9d8795931e2273eb2f64a11208c8b98c838afa06a193334056de8bfb7220449a",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -26,5 +26,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "PvmGxsv8Bbqti+pFdfI4TlRWbSW5Wj/soa93yIC+S8f7jD5NIC+MOyM6YRcK3AfGrxvQ2lRxXGILTT94iDBCBg=="
+  "sig": "CE8rHx09EEmjO3s5Hmm/qqpZfjDP7EkegzddUo43hSCbdWW2eeRphMou5TXVeK0xazL0poxupSiywq/0h057DA=="
 }

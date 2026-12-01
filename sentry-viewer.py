@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.119"
+APP_VERSION = "3.2.120"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -13361,9 +13361,9 @@ def _usb_guard_tick():
         return
     if otg["kind"] == "ready" and (not otg["lun_file"] or otg["lun_file"] == IMG):
         resets, disconnects = _usb_guard_kmsg_poll(now)
-        with USB_GUARD_LOCK:
-            last_ok = float(USB_GUARD["last_ok"] or 0)
-        stable = bool(last_ok and (now - last_ok) >= 3.0)
+        # last_ok 每个 tick 都会被刷新, 拿它算「稳定3秒」永远是 False;
+        # 用 kind 变成 ready 的时间点才是真正的「已稳定连接」。
+        stable = bool(_kind_at and (now - _kind_at) >= 3.0)
         if stable and (disconnects >= 1 or resets >= 2):
             # 车机正在正常写盘时不动；等写入空窗，避免和车机抢磁盘。
             if not car_active_for_background():
@@ -13382,12 +13382,20 @@ def _usb_guard_tick():
         if cw < now - 600:
             cw = 0.0                 # 十分钟以上没写过, 不算「近期写入」, 不能拿旧 mtime 当起点
         start = max(ca, cw)          # 起点取「本次连上」与「最近一次真实写入」中较晚的
-        if ca > 0 and (not car_writing()) and (now - start) >= 240 and (now - sa) >= 600 and cn < 3:
+        if ca > 0 and (not car_writing()) and (now - start) >= 120 and (now - sa) >= 180 and cn < 3:
             with USB_GUARD_LOCK:
                 USB_GUARD["silent_n"] = cn + 1
                 USB_GUARD["silent_at"] = now
-            _usb_guard_log("silent %ds after connect -> media cycle #%d" % (int(now - start), cn + 1))
-            _usb_guard_recover("车机连上后长期无写入，介质重插", otg, want_media=True, allow_full=False)
+            if cn == 0:
+                # 第一轮先做轻动作: 只弹/插 LUN 介质, 不动 UDC
+                _usb_guard_log("silent %ds after connect -> media cycle #1" % int(now - start))
+                _usb_guard_recover("车机连上后长期无写入，介质重插", otg, want_media=True, allow_full=False)
+            else:
+                # 实测: 车机「半挂」(USB 仍 configured, 文件系统层掉了) 时弹介质无效,
+                # 必须让车机看到 U 盘真正拔出再插入 -> 解绑/重绑 UDC 完整重枚举。
+                _usb_guard_log("silent %ds after connect -> UDC replug #%d" % (int(now - start), cn + 1))
+                _usb_guard_recover("车机连上后长期无写入，UDC 重枚举", otg,
+                                   want_replug=True, want_media=True, allow_full=False)
             return
         with USB_GUARD_LOCK:
             state = "recovered" if (USB_GUARD["last_recovery"] and
