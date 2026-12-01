@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.106"
+APP_VERSION = "3.2.107"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2201,6 +2201,7 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvmode { flex:0 0 auto; font:inherit; font-size:12px; line-height:1; padding:6px 12px; border-radius:999px;
   cursor:pointer; font-weight:700; color:#9df2bd; background:#123a24; border:1px solid #2e6b45; }
 .lvmode.nat { color:#ffd7a8; background:#3a2a12; border-color:#6b4e2e; }
+.lvmode.solo { color:#c8d1d9; background:#242a31; border-color:#3c454e; }
 /* 画质胶囊: 和总览"6 路同步 / 360p"同样式, 点一下升一档 */
 .lvqbtn { flex:0 0 auto; font:inherit; font-size:13px; line-height:1; padding:7px 14px; border-radius:999px;
   cursor:pointer; color:#9df2bd; background:#123a24; border:1px solid #2e6b45; font-weight:700; font-variant-numeric:tabular-nums; }
@@ -7139,8 +7140,10 @@ let liveForceNative = false;
 function lvModeSync(kind, n) {
   const b = document.getElementById('lv-mode');
   if (!b) return;
-  if (kind === 'single') { b.style.display = 'none'; return; }
+  if (kind === 'single') { b.style.display = ''; b.classList.remove('nat'); b.classList.add('solo');
+    b.textContent = '单路直连'; b.title = '单视角直接读该路原文件, 不经过盒子合成'; return; }
   b.style.display = '';
+  b.classList.remove('solo');
   const nat = (kind === 'native');
   b.classList.toggle('nat', nat);
   if (nat) b.textContent = (n >= 5 ? '六路原生' : n === 4 ? '四路原生' : n === 3 ? '三路原生' : '双路原生');

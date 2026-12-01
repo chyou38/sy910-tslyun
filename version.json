@@ -1,15 +1,15 @@
 {
-  "version": "3.2.106",
+  "version": "3.2.107",
   "date": "2026-12-01",
   "notes": [
-    "准实时浏览标题栏新增取流模式胶囊: 显示「服务端合成」或「六路原生」, 点一下切换",
-    "合成=盒子一条流(上行只占一路); 原生=浏览器每路各拉一条, 上行占用高",
-    "单视角时胶囊自动隐藏, 只对六路/四路全景有意义",
-    "实时预览去掉原生白色控制条, 只保留中间大播放键, 点画面可播/停",
-    "播放框固定 16:9 满宽, 六路 3 列 2 行长方形拼图, 只取片段末尾 15 秒"
+    "取流模式胶囊改为常显: 六路/四路显示「服务端合成」或「六路原生」, 单视角显示「单路直连」",
+    "修上一版单视角把胶囊隐藏导致看不到的问题",
+    "合成=盒子一条流(上行只占一路); 原生=手机每路各拉一条",
+    "实时预览只保留中间大播放键, 点画面可播/停; 框固定 16:9 满宽",
+    "六路 3 列 2 行长方形拼图, 只取片段末尾 15 秒"
   ],
   "sha256": {
-    "sentry-viewer.py": "db88639cc5500db5886c21346db8140222039e9e20df1ba8b889f41ca44c0231",
+    "sentry-viewer.py": "eaad37d1bd48fe8ef9685f1f1e654703ac0ebf2244d25661807ef0e940c5472f",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -28,5 +28,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "LLXkXo3wiL0Y3m/P6G0d4KMopahHGN24MJMiucYn7M8/SeEwaGFdO/Yq/hPzcHma8cdzc1zTwCSZ+I0ym2s+Aw=="
+  "sig": "GgpjJUDtq0+PHtnO9BMhMnSjlh9jbEv/cqeiepE/E1C2fjZZONbnhdEm8P4njhWUBQ6HJrmqMrLHLHnmthqQDQ=="
 }
