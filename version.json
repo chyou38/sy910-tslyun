@@ -1,15 +1,15 @@
 {
-  "version": "3.2.110",
+  "version": "3.2.111",
   "date": "2026-12-01",
   "notes": [
-    "哨兵总览顶部新增取流模式胶囊: 绿「服务端合成」/ 橙「六路原生」, 点一下互切(与准实时浏览同一套)",
-    "切换即时重建播放器: 合成=盒子一条流, 原生=每路各拉一条; 单路视角自动隐藏胶囊",
-    "手动切合成会清掉上一次的自动回退标记, 不会被历史失败卡住",
-    "准实时浏览: 六路原生预览框 16:9 满宽(与哨兵总览播放器同尺寸)",
-    "准实时浏览只保留中间大播放键, 点画面可播/停; 只取片段末尾 15 秒"
+    "总览顶部那行文字本身就是切换按钮: 「服务端合成 · 1 条流」点一下变「六路原生 · 6 条流」, 再点切回",
+    "去掉上一版额外加的那颗独立胶囊, 不再出现两个入口",
+    "胶囊加 -webkit-tap-highlight-color:transparent, 修 iOS 点一下闪白",
+    "临时提示(降档/重试/转码) 6 秒后自动恢复成模式按钮, 不占掉切换入口",
+    "准实时浏览同样去掉点击白闪"
   ],
   "sha256": {
-    "sentry-viewer.py": "e7b0b6d828f4ade86afba8a4c9194aa20b76b93705d8ffa49f168f755520ad12",
+    "sentry-viewer.py": "65a0c32c7b2f207c7b9ebb5f89efc558f7c951c058c8644531be28a82702694e",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -28,5 +28,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "VNHN7AQbA4zSTu7iHB/cO2q1aoJWfCMbJbNjJGyLDiaPcR8+rR1x16Q3oSWkBXNuQCVlYOyXUvMZF7BrhsiuAA=="
+  "sig": "bw5uCV+eYfAeieVW5dD4QmTZzAyphdkXARs9lM6kPMdi17BEKbQgo3tQ9DS1xc5abFdw402D+JfvGJYvI++UDg=="
 }
