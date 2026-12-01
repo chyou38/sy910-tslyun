@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.114"
+APP_VERSION = "3.2.116"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1631,7 +1631,6 @@ body.ovmode .ovplay { display:block; position:-webkit-sticky; position:sticky; t
    -webkit-tap-highlight-color 透明, 否则 iOS 点一下会闪一块白 */
 .ovb.mode { cursor:pointer; font-weight:700; -webkit-tap-highlight-color:transparent; touch-action:manipulation;
   font-family:inherit; -webkit-appearance:none; user-select:none; }
-.ovb.mode::after { content:' ⇄'; opacity:.75; }
 .ovb.mode:active { opacity:.65; }
 .ovb.nat { color:#ffd7a8; border-color:rgba(214,160,90,.4); background:rgba(214,160,90,.12); }
 .ovqtop { flex:0 0 auto; font-size:10.5px; line-height:1; padding:3px 8px; border-radius:8px; cursor:pointer;
@@ -4287,7 +4286,8 @@ function ovModeSync() {
   let comp, n;
   if (vs[0]) {
     comp = !!vs[0]._composite;
-    n = (+vs[0]._nativeN) || vs.length;
+    n = (+vs[0]._nativeN) || (comp ? (ovPickVids(ovEv, ovClipIx || 0) || []).length : vs.length);
+    if (!n && comp) n = Math.min(6, evs.length);
   } else if (evs.length) {
     n = Math.min(6, evs.length);
     comp = ovModeOv === 'comp' || (ovModeOv !== 'native' && wantComposite(n));
@@ -5023,6 +5023,7 @@ function ovBuildGrid(ev, ix) {
         [2, 3].forEach(n => { try { const im = new Image(); im.src = tbase + '?t=' + n; } catch (e) {} });
       }
       vid._base = v.url; vid._qswapped = false; vid._composite = isComp;
+      vid._nativeN = isComp ? (+v._nativeN || 0) : 0;
       vid._hasFrame = false;   /* 换段/换源后重新等首帧, 出过画面才停帧 */
       vid._srcAt = Date.now(); vid._retryN = 0; vid._pendingAt = null;
       const src = isComp ? (v.url + '&q=' + ovQ)
