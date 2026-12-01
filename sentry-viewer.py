@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.203"
+APP_VERSION = "3.2.204"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -14388,10 +14388,13 @@ def _live_latest_uncached():
                  and os.path.isdir(os.path.join(base, n))]
     except OSError:
         pass
-    # 新架构原片只在镜像里: 用已折叠的事件名集合，绝不逐条遍历 6 万条 clips.json。
-    # 旧版这里每次状态轮询都全表扫，单次 5.9 秒、viewer CPU 80%，是整机卡死的根源。
+    # 新架构原片只在镜像里: 只从 clips.json 取 RecentClips 的事件名(一次线性扫描),
+    # 不再逐个事件 os.listdir; 旧版 _index_event_names 会做 263 次目录枚举，首次 4.6 秒。
     try:
-        cands.extend(_index_event_names("RecentClips"))
+        for rel in _clips_index():
+            parts = str(rel).split("/")
+            if len(parts) == 3 and parts[0] == "RecentClips":
+                cands.append(parts[1][:19])
     except Exception:
         pass
     for name in sorted({c for c in cands if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", c)}, reverse=True):
