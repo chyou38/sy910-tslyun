@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.108"
+APP_VERSION = "3.2.109"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -7073,9 +7073,9 @@ function layoutLiveGrid() {
   const rows = n >= 5 ? 2 : (n <= 1 ? 1 : 2);
   g.style.gridTemplateColumns = 'repeat(' + cols + ',1fr)';
   g.style.gridTemplateRows = 'repeat(' + rows + ',1fr)';
-  /* 整体比例 = 格子数 × 单格 480x310 —— 与盒子合成的产物同尺寸(六路 1440x620 / 四路 960x620),
-     这样原生六路和"服务端合成"的框一样大, 不再按片源比例缩成一个矮条 */
-  g.style.aspectRatio = (cols * 480) + ' / ' + (rows * 310);
+  /* 整体框照「哨兵总览」播放器(.ovstage): 固定 16:9 满宽, 六格在里面 3 列 2 行等分。
+     不再按片源比例算行高(那会缩成一条矮带, 就是原生模式显小的原因) */
+  g.style.aspectRatio = '16 / 9';
   g.classList.add('ready');
 }
 window.addEventListener('resize', () => { layoutLive(); layoutLiveGrid(); });
