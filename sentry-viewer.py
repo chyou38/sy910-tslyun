@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.182"
+APP_VERSION = "3.2.183"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -8193,11 +8193,13 @@ function resetMainNoProg() { mainNoProgAt = 0; mainLastProgT = 0; }
 function mainNextQ(n) {
   const order = Q_LIST.map(x => x[0]);
   const target = effQ(n);
+  /* 原画卡住不要再绕 1080p 一圈: 1080p 是 HEVC, 很多手机浏览器根本不支持,
+     切过去只会黑屏再跳 720p, 用户看到的就是"原画→1080p→720p"连环跳。
+     直接一步落到 720p(H.264, 兼容且码率低), 还播不动再继续 480p→360p。 */
+  if (target === 'orig') return '720p';
+  if (target === '1080p') return '720p';
   let i = order.indexOf(target);
-  let next = i >= 0 ? order[i + 1] : '';
-  if (!next) return '';
-  if (n >= 3 && (next === 'orig' || next === '1080p')) next = '720p';
-  return next;
+  return i >= 0 ? (order[i + 1] || '') : '';
 }
 function setQualityFallback(q, n) {
   if (effQ(n) === q) return;
@@ -8378,7 +8380,8 @@ function tick() {
   const t = vs[0].currentTime;
   const main = vs[0], now = Date.now();
   mainNoteActualQ(vs);
-  /* 主播放器 8 秒无进度: 原画→1080p→720p→480p→360p; 360p 仍卡就重载当前段。
+  /* 主播放器 8 秒无进度: 原画/1080p 一步落到 720p, 再 480p→360p; 360p 仍卡就重载当前段。
+     不再原画→1080p→720p 连环跳: 1080p 是 HEVC, 不支持的浏览器会多黑一次。
      手动固定画质也照此兜底, 只在确实播不动时降, 不按网络预先猜档。 */
   if (!main.paused && !main.ended && !main.seeking) {
     if (!mainLastProgT || Math.abs(t - mainLastProgT) > 0.02 || t < mainLastProgT - 0.5) {
