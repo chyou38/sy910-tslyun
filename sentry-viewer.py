@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.112"
+APP_VERSION = "3.2.113"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -4273,7 +4273,7 @@ function ovCams(ev) {
 }
 function ovModeBadge() {
   const vs = ovVids();
-  return (vs.length && vs[0]._composite) ? '服务端合成 · 1 条流' : (vs.length + ' 路同步');
+  return (vs.length && vs[0]._composite) ? '服务端合成' : (vs.length + ' 路同步');
 }
 let ovBadgeAct = null;
 /* 总览顶部那行文字就是模式按钮: 「服务端合成 · 1 条流」<->「六路原生 · 6 条流」, 点一下互切 */
@@ -4290,7 +4290,7 @@ function ovModeSync() {
   b.classList.add('mode');
   b.classList.toggle('ok', comp);
   b.classList.toggle('nat', !comp);
-  b.textContent = comp ? '服务端合成 · 1 条流' : (n >= 5 ? '六路原生 · ' + n + ' 条流' : n + ' 路原生');
+  b.textContent = comp ? '服务端合成' : (n >= 5 ? '六路原生' : n + ' 路原生');
   b.title = comp ? '点一下改成每路原生' : '点一下改回服务端合成';
   ovBadgeAct = null;
   b.style.cursor = 'pointer';
@@ -4310,8 +4310,8 @@ function ovToggleMode(e) {
     b.classList.add('mode');
     b.classList.toggle('ok', toComp);
     b.classList.toggle('nat', !toComp);
-    b.textContent = toComp ? '服务端合成 · 1 条流'
-      : (n >= 5 ? '六路原生 · ' + n + ' 条流' : n + ' 路原生');
+    b.textContent = toComp ? '服务端合成'
+      : (n >= 5 ? '六路原生' : n + ' 路原生');
     b.title = toComp ? '点一下改成每路原生' : '点一下改回服务端合成';
   }
   if (ovEv) { try { ovBuildGrid(ovEv, ovClipIx || 0); } catch (err) {} }
