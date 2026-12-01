@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.117"
+APP_VERSION = "3.2.118"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -10929,6 +10929,14 @@ def usb_attach():
         ok, msg = usb_connect_gate()
         if not ok:
             return False, msg
+        # 车机正在写盘时挂载镜像 = exFAT 双写, 会把卷标脏、车机掉盘。
+        # 写入永远第一优先: 先等 10 秒空窗, 仍在写就拒绝本次连接。
+        for _ in range(10):
+            if not car_writing():
+                break
+            time.sleep(1)
+        else:
+            return False, "车机正在写盘, 已等待 10 秒仍未停, 稍后再点「连接」"
         # 先拿跨进程锁再动 UDC: 归档/自愈正在操作镜像时直接让开, 不抢 loop 与挂载点。
         # 在线同步只短暂持共享锁, 等它放开即可, 避免用户偶发"点不动 U盘管理"。
         for _ in range(6):
@@ -12852,6 +12860,9 @@ USB_GUARD = {
     "kernel_events": 0,
     "last_kernel_event": 0.0,
     "kmsg_available": False,
+    "silent_n": 0,          # 本次连接内「车机连上却一直不写盘」的介质重插次数
+    "silent_at": 0.0,       # 上次静默自愈时间
+    "connect_at": 0.0,      # 本次 kind 变 ready 的时间
 }
 _UNSET = object()
 
@@ -13122,6 +13133,11 @@ def _usb_guard_observe(otg, now):
         old_kind = USB_GUARD["otg_kind"]
         if old_kind != otg["kind"]:
             USB_GUARD["last_kind_at"] = now
+            if otg["kind"] == "ready":
+                # 车机刚连上: 重置「连上却不写盘」的静默自愈计数
+                USB_GUARD["connect_at"] = now
+                USB_GUARD["silent_n"] = 0
+                USB_GUARD["silent_at"] = 0.0
         USB_GUARD["otg_kind"] = otg["kind"]
         USB_GUARD["host_connected"] = bool(otg["connected"])
         USB_GUARD["lun_backed"] = bool(otg["lun_backed"])
@@ -13351,12 +13367,30 @@ def _usb_guard_tick():
                 _usb_guard_recover("检测到车机USB复位/断开，介质重插",
                                    otg, want_media=True, allow_full=False)
                 return
+        # 「UDC 还是 configured，车机侧却没真正挂上盘」的表现就是一直不写:
+        # 连上后 4 分钟镜像零写入 -> 把 LUN 介质弹出再插回, 车机会重新识别 U 盘。
+        # 每次连接最多 3 次、间隔 10 分钟; 车机正在写时绝不动作。
+        with USB_GUARD_LOCK:
+            cn = int(USB_GUARD["silent_n"] or 0)
+            sa = float(USB_GUARD["silent_at"] or 0.0)
+            ca = float(USB_GUARD["connect_at"] or 0.0)
+        start = max(ca or 0.0, float(_CAR_WRITE.get("changed") or 0.0), now - 900.0)
+        if (not car_writing()) and (now - start) >= 240 and (now - sa) >= 600 and cn < 3:
+            with USB_GUARD_LOCK:
+                USB_GUARD["silent_n"] = cn + 1
+                USB_GUARD["silent_at"] = now
+            _usb_guard_log("silent %ds after connect -> media cycle #%d" % (int(now - start), cn + 1))
+            _usb_guard_recover("车机连上后长期无写入，介质重插", otg, want_media=True, allow_full=False)
+            return
         with USB_GUARD_LOCK:
             state = "recovered" if (USB_GUARD["last_recovery"] and
                                    now - float(USB_GUARD["last_recovery"]) < 60.0) else "ok"
             USB_GUARD["last_ok"] = now
             USB_GUARD["attempts"] = 0
             old_state = USB_GUARD["state"]
+        if car_writing():
+            with USB_GUARD_LOCK:
+                USB_GUARD["silent_n"] = 0     # 车机确实在写 -> 不是「看不到盘」, 计数归零
         if old_state != state:
             _usb_guard_set(state, "自愈狗待命", error="")
         return

@@ -1,13 +1,13 @@
 {
-  "version": "3.2.117",
+  "version": "3.2.118",
   "date": "2026-12-01",
   "notes": [
-    "修: 单路合成 xstack=inputs=1 非法导致必失败(白等 25s 报未就绪)",
-    "修: 同步心跳读 /root 旧日志, 页面/自检误报「34 小时没同步」",
-    "增: 合成完成/失败写 tsf-compdbg.log, 失败不再被静默吞掉"
+    "自愈狗 v2: 车机连上后 4 分钟零写入 -> 自动介质弹出/插回(最多3次,间隔10分钟)",
+    "防冲突: 车机正在写盘时拒绝「连接车机U盘」, 先等10秒空窗, 避免 exFAT 双写把车机盘写掉",
+    "修: 同步心跳读真实日志路径; 单路合成 xstack 修复(承接 3.2.117)"
   ],
   "sha256": {
-    "sentry-viewer.py": "956c45d81c70871225dc8f1a064091a952730f6459c0642ad0901d723d94cb69",
+    "sentry-viewer.py": "26485df0171593bb514aa7a4d7b1848a6fffd312968d0cb6e3602338f2472fe6",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -26,5 +26,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "dMtWTTxppi5FHVXtRWpQoqIcZb9/8KFksl/0GiyWBygXR6LVysaIlcLukLgHU3nGmh7Zhia89O+vr3/IAsyHDw=="
+  "sig": "uQZO4J35ZOfMJvg+rpoFHQ1bz8WdVImP8S0Sqa8jm7G9Fg+wIyrTGXHVqqvjh0BoHKofvB5+WwGq3r5AhGkRDA=="
 }
