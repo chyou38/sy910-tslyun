@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.179"
+APP_VERSION = "3.2.180"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -20159,6 +20159,10 @@ _STAGE_PRUNE = {"t": 0.0}
 
 def stage_prune(ttl=900):
     """清掉中转区过期原片; 正在播的 ffmpeg 持有 fd, unlink 不会打断它。"""
+    try:
+        comp_shm_prune()
+    except Exception:
+        pass
     now = time.time()
     try:
         for old in os.listdir(STAGE_DIR):
@@ -21830,6 +21834,37 @@ def _comp_cache_file(paths, qv, tail=0.0):
     return _comp_candidates(paths, qv, tail)[0]
 
 
+def _comp_part_path(cfile):
+    """P0-2: 合成分片优先写内存盘, 车机正在写的 U 盘镜像少一次写放大。
+    2GB 内存机器留 120MB 余量才用, 否则回落数据盘。"""
+    base = os.environ.get("TSF_COMP_PART_DIR", "/dev/shm/tsf-comp")
+    try:
+        if base:
+            os.makedirs(base, exist_ok=True)
+            st = os.statvfs(base)
+            if st.f_bavail * st.f_frsize > 120 * 1024 * 1024:
+                return os.path.join(base, "%s.%d.part" % (os.path.basename(cfile), os.getpid()))
+    except OSError:
+        pass
+    return "%s.%d.part" % (cfile, os.getpid())
+
+
+def comp_shm_prune(max_age=600):
+    """清掉内存盘里留存的 .part (断连/重启残骸), 防止 1GB shm 被占满。"""
+    base = os.environ.get("TSF_COMP_PART_DIR", "/dev/shm/tsf-comp")
+    try:
+        now = time.time()
+        for fn in os.listdir(base):
+            fp = os.path.join(base, fn)
+            try:
+                if fn.endswith(".part") and now - os.path.getmtime(fp) > max_age:
+                    os.unlink(fp)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _compcache_used(pool=""):
     """fMP4 缓存已占用字节 (只算成品 .mp4; 进行中的 .part 不计入)。pool: ev/br/空=合计。"""
     dirs = [COMP_EV_DIR] if pool == "ev" else ([COMP_CACHE_DIR] if pool == "br" else [COMP_CACHE_DIR, COMP_EV_DIR])
@@ -22024,19 +22059,8 @@ def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0):
         COMP_SEQ[0] += 1
         COMP_QUEUE.append((job["prio"], COMP_SEQ[0], cfile))
         COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
-        act = COMP_JOBS.get(COMP_ACTIVE.get("key") or "")
-        if (act and act.get("state") == "running" and act.get("prio", 2) > job["prio"]
-                and time.time() - float(COMP_ACTIVE.get("since") or 0) > 5):
-            act["preempted"] = True
-            p = COMP_ACTIVE.get("proc")
-            if p is not None:
-                try:
-                    p.terminate()
-                except Exception:
-                    pass
-            _comp_dbg("preempt %s(q=%s) by %s(q=%s)" % (
-                os.path.basename(act.get("cfile") or ""), act.get("qv"),
-                os.path.basename(cfile), qv))
+        # P0-1: 画布统一 480 宽/1440 画布, 各档产物等价, 缓存 key 也不分档;
+        # 同一事件切档直接命中同一个 job, 不再"抢占-杀掉-重跑", 免得用户切档又从零开始等。
         COMP_QCOND.notify_all()
         _comp_ensure_worker()
         return job
@@ -22775,6 +22799,17 @@ def _media_fp(p):
     return iu
 
 
+def _clip_epoch(fp):
+    """从片段文件名 YYYY-MM-DD_HH-MM-SS 解析起始秒, 用于逐路对齐。"""
+    try:
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})", os.path.basename(fp))
+        if not m:
+            return 0.0
+        return time.mktime(tuple(int(x) for x in m.groups()) + (0, 0, -1))
+    except Exception:
+        return 0.0
+
+
 def _composite_cmd(paths, qv, tail=0.0):
     qv = qv if qv in ("360p", "480p", "720p", "1080p", "orig") else "360p"
     cw, ch = _composite_dims(qv)
@@ -22790,7 +22825,10 @@ def _composite_cmd(paths, qv, tail=0.0):
         pass
     layout, ow, oh = _composite_layout(len(paths), cw, ch)
     cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
-    for fp in paths:
+    # P0-4: 六路按各自录制时间对齐, 不再全局共用同一个起点; 早结束的由 -t 截住
+    epochs = [_clip_epoch(fp) for fp in paths]
+    base_ep = min([e for e in epochs if e > 0]) if any(e > 0 for e in epochs) else 0.0
+    for _idx, fp in enumerate(paths):
         # 低清完整档优先当输入: 6 路 4K 硬解是最大瓶颈, 变体单格已 <= 画布, 不损画质。
         # 末尾(tail)以前一律退回原片, 因为 preview 短档只有前 30 秒; 但"全长"派生是完整时长,
         # 末尾 seek 没问题 —— 6 路原画时仍用全长 360p/480p, 否则就是 6 个 4K 解码器一起抢 VPU。
@@ -22811,6 +22849,14 @@ def _composite_cmd(paths, qv, tail=0.0):
                 ss = max(0.0, float(probe_duration(src) or 0.0) - float(tail))
             except Exception:
                 ss = 0.0
+        elif len(paths) >= 2 and base_ep > 0 and epochs[_idx] > 0:
+            try:
+                ss = max(0.0, epochs[_idx] - base_ep)
+                dur = float(probe_duration(src) or 0.0)
+                if dur > 0:
+                    ss = min(ss, max(0.0, dur - 0.5))   # 起点不能越过片段尾部
+            except Exception:
+                ss = 0.0
         cmd += ["-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                 "-probesize", "32768", "-analyzeduration", "0"]
         if ss > 0:
@@ -22828,15 +22874,12 @@ def _composite_cmd(paths, qv, tail=0.0):
     else:
         fc.append("".join("[v%d]" % i for i in range(len(paths))) +
                   "xstack=inputs=%d:layout=%s:fill=black[vout]" % (len(paths), layout))
-    # 恒定质量(CQP)替代固定码率: rkmpp 没有 crf, 用 rc_mode=2 + qp 区间; 小画面同等画质更省,
-    # 大画面限制 QP 上下限避免糊或爆码率
-    # 画布统一 1440x620 后各档只剩"源清晰度"差异, QP 固定 25 就够;
-    # GOP 24→36 让 I 帧少 1/3, 码率和编码负载一起降, 起播只多等约 0.5 秒。
-    qp = 25
+    # P0-3: 改 CBR + maxrate + 2x bufsize, 隧道/夜间高动态不再码率尖峰打爆上行;
+    # 画布统一 480 宽/1440, 2.4M 足够, GOP 24(1 秒) 让首帧和拖动更快。
     cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-an",
-            "-c:v", "h264_rkmpp", "-rc_mode", "2",
-            "-qp_init", str(qp), "-qp_max", str(qp + 4), "-qp_min", str(qp - 4),
-            "-pix_fmt", "yuv420p", "-g", "36", "-flush_packets", "1"]
+            "-c:v", "h264_rkmpp", "-rc_mode", "1",
+            "-b:v", "2400k", "-maxrate", "2400k", "-bufsize", "4800k",
+            "-pix_fmt", "yuv420p", "-g", "24", "-flush_packets", "1"]
     try:
         if tail and float(tail) > 0:
             t = float(tail)
@@ -23354,7 +23397,7 @@ class Handler(BaseHTTPRequestHandler):
                 break
             if time.time() > deadline:
                 return False
-            time.sleep(0.1)
+            time.sleep(0.03)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "video/mp4")
@@ -23410,7 +23453,7 @@ class Handler(BaseHTTPRequestHandler):
                     if job_key:
                         _comp_cancel(job_key)   # 45 秒没人读: 认定客户端已不看, 停合成
                     break
-                time.sleep(0.08)
+                time.sleep(0.02)
         except (BrokenPipeError, ConnectionResetError, OSError):
             # 客户端不看了(关页面/切走/断网): 立刻停掉六路合成, 不等它跑完整段
             if job_key:
@@ -23504,7 +23547,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             cfile = os.path.join(base, "stream-%s.mp4" % hashlib.sha1(
                 ("|".join(paths) + "|" + qv).encode()).hexdigest()[:16])
-        cpart = "%s.%d.part" % (cfile, os.getpid())
+        cpart = _comp_part_path(cfile)
         job = _comp_enqueue(paths, qv, cfile, cpart, off, tail)
         _comp_dbg("enqueue %s state=%s off=%s" % (os.path.basename(cfile), job.get("state"), off))
         if (job.get("state") == "done" and os.path.isfile(cfile)
