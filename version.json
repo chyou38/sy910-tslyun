@@ -1,17 +1,16 @@
 {
-  "version": "3.2.103",
+  "version": "3.2.104",
   "date": "2026-12-01",
   "notes": [
-    "实时预览补上居中播放键: 关掉自动播放(或手动暂停)时不再只剩模糊占位卡死, 点按钮即播",
-    "出过帧后不再回盖模糊占位: 暂停/未自动播放时画面保留, 只叠一个播放键",
-    "播放/暂停/播完/重载事件自动同步播放键显隐",
-    "准实时预览只合成片段末尾 15 秒, 六路各自末尾对齐; 实测首次 12.5 秒, 二次 0.17 秒",
-    "播放框固定 16:9 满宽, 与「哨兵总览」播放器同尺寸; 六路保持 3 列 2 行横向长方形拼图",
-    "多路合成强制 480p 上限(成片单格只有 480 宽), 避免 1080p/原画占死 worker",
+    "修复实时预览同时出现两个播放键: 大圆钮只在还没出帧时显示, 出帧后交给底部原生控制条",
+    "实时预览播放框固定 16:9 满宽(与哨兵总览同尺寸), 六路 3 列 2 行长方形拼图",
+    "准实时只看片段末尾 15 秒(六路各自末尾对齐), 首次约 12.5 秒出片, 二次 0.17 秒",
+    "多路合成强制 480p 上限, 避免 1080p/原画占死 worker",
+    "出过帧后不再回盖模糊占位, 暂停也能看到画面",
     "保留: 低档优先队列+抢占、双池缓存、faststart 转正、断连不杀合成、车机写盘优先让路"
   ],
   "sha256": {
-    "sentry-viewer.py": "f4971613df920d45ecb8bf28263340b032e1c2dbd42830005ede6ff6edc0c24e",
+    "sentry-viewer.py": "56002386cb38808cf5677c56eba35b337265436820a4d3224f051efa87bf6639",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -30,5 +29,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "emlAiQvdN0sDxmE+0Ld2n1Tm8+0ZNPsw6RpLU7M41Z0n4Rb/7Kp1+7oBLCNDTs3ozMVNB35/LBzQ5ag7BPqhBA=="
+  "sig": "ZBwfY6hYTS8dpksYdSeMkgQNhlSr79tPx7QTPKx3oWbo1SaGw3j9xXDALnXl7R4sib+wHyPC9yht+NscSkuUBg=="
 }

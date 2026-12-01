@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.103"
+APP_VERSION = "3.2.104"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -7215,7 +7215,9 @@ function lvCoverSync() {
     st.classList.toggle('frame', !!(v.style.display !== 'none' && v.videoWidth > 0 && v.readyState >= 2));
     const big = document.getElementById('lv-big');
     if (big) {
-      const vis = (v.style.display !== 'none' && (v.paused || v.ended || v.readyState < 3));
+      /* 只在"还没出帧、原生控制条被模糊占位挡着"时出现 —— 一旦有帧就交给底部原生控制条,
+         否则中间大圆钮 + 原生播放条会同时出现两个播放键(用户实测截图)。 */
+      const vis = (v.style.display !== 'none' && v.readyState < 2);
       big.style.display = vis ? 'flex' : 'none';
     }
   }
