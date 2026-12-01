@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.206"
+APP_VERSION = "3.2.207"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -19691,7 +19691,7 @@ def _quick_first_play(src):
 
     # 已有预缓冲档直接顶上, 不用等转码; 5 秒档最短, 首次点开最快出画面
     for q in ("360p", "480p"):
-        for sec in (30, 15, 10, 5):
+        for sec in (30, 15, 10, 5, 3):
             pp = _variant_play(src, q, sec) if sec else ""
             if pp:
                 return pp, "%s_p%d" % (q, sec)
@@ -19700,17 +19700,17 @@ def _quick_first_play(src):
 
     def _mk():
         try:
-            # 首次点播只建 5 秒 360p: 4K 原片物化 7s + 5s 硬转约 3s, 15~18s 内能出画面;
-            # 10 秒档在全量 60 秒硬转下经常超过旧的 15s 等待, 最后退回 77MB 原画直接卡死。
-            box["p"] = get_variant(src, "360p", seconds=5, user_wait=True, cancel=cancel)
+            # 首次点播只建 3 秒 360p: 4K 原片物化 7s + 3s 硬转约 2s, 18s 内稳定出画面;
+            # 5 秒档在 U 盘/CPU 忙时仍可能超过等待，最后退回 77MB 原画直接卡死。
+            box["p"] = get_variant(src, "360p", seconds=3, user_wait=True, cancel=cancel)
         except Exception:
             pass
     t = threading.Thread(target=_mk, daemon=True)
     t.start()
-    t.join(18)
+    t.join(20)
     qp = box.get("p")
     if qp and qp != src and os.path.isfile(qp):
-        return qp, "360p_p5"
+        return qp, "360p_p3"
     cancel.set()
     return src, "orig"
 

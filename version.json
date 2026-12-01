@@ -1,7 +1,8 @@
 {
-  "version": "3.2.206",
+  "version": "3.2.207",
   "date": "2026-12-02",
   "notes": [
+    "首次点播改为3秒360p快档并放宽到20秒，避免4K原片物化后5秒档仍超时退原画",
     "live_status 复用 list_events 缓存，去掉每次状态轮询的目录枚举与尾部读",
     "修复预解码档位未从settings.json读回：网页取消勾选后仍默认360p整片预热，持续抢CPU/IO",
     "live_status 改用一次线性索引扫描，去掉263次目录枚举；首次状态从4.6秒降到亚秒级",
@@ -28,7 +29,7 @@
     "测试：93 项单测全过；Go 工具交叉编译 arm64"
   ],
   "sha256": {
-    "sentry-viewer.py": "b2f622d2769cd76e83f2573d2cfb2b76e4249ea5c928382897b09c8242d26e61",
+    "sentry-viewer.py": "677edb916cc6e4f141821cc70cf4e2ad14712a0cf22705e4aee91516d6512692",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -51,5 +52,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "PCRJN+LQmqFNAbm6Oe9IqWoTpNGzcipBcoamzu5tItWjA3X8MDUUQ9SOM0nRxKblj6zTjnhgWZEcdTd7N0O8Bw=="
+  "sig": "tnW27ZsfOSeldVUo1tAP012Vp5syxGZANFtmCgB+0TQ0JUSiqc6rda9OoMPWUrbe5bOMiBxTz1rWzXkh/mtmCA=="
 }
