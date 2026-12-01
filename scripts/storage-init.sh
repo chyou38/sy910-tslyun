@@ -51,7 +51,7 @@ cleanup() {
     [ -f /etc/cron.d/tesla-sentry.disabled ] && mv /etc/cron.d/tesla-sentry.disabled /etc/cron.d/tesla-sentry
     if [ "$rc" -ne 0 ]; then
         systemctl daemon-reload 2>/dev/null || true
-        systemctl --no-block restart tesla-gadget.service tesla-live.service 2>/dev/null || true
+        systemctl --no-block restart sentry-viewer.service tesla-gadget.service tesla-live.service 2>/dev/null || true
     fi
     exit "$rc"
 }
@@ -61,7 +61,11 @@ trap cleanup EXIT
 tsf_state_snapshot "$TSF_STATE_DIR" fstab conf cron || { echo "无法创建回滚快照" >&2; exit 1; }
 
 [ -f /etc/cron.d/tesla-sentry ] && mv /etc/cron.d/tesla-sentry /etc/cron.d/tesla-sentry.disabled
-systemctl stop tesla-gadget.service tesla-live.service || true
+# 卸载/重建前必须让所有读者退出, 并拿 U 盘锁做一次 fsync, 否则缓存区还有脏页。
+exec 9>"${TSF_USB_LOCK:-/tmp/tsf-usb.lock}" 2>/dev/null || true
+flock -n 9 || { echo "U盘正在被其他任务使用, 已中止初始化" >&2; exit 1; }
+systemctl stop sentry-viewer.service tesla-gadget.service tesla-live.service || true
+sync
 systemctl stop mnt-tsf-storage.mount 2>/dev/null || true
 
 # 卸载失败不能继续: 还挂着就分区/格式化会毁掉正在写的文件系统, 半卸载状态写
@@ -112,10 +116,13 @@ mkdir -p "$DATA/cache/clips" "$DATA/cache/index" "$DATA/cache/thumbs" "$DATA/cac
 
 sh "$TSF_DIR/prepare-teslacam.sh" "$DATA/teslacam.img" "$SIZE_GB" "$TSF_DIR/mkexfat.py"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
-grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|; s|^TSF_LIB=.*|TSF_LIB=$DATA/exports|" "$CONF"
+for kv in "TSF_IMG=$DATA/teslacam.img" "TSF_ARCHIVE=$DATA/cache/archive" "TSF_CACHE=$DATA/cache" "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" "TSF_LIB=$DATA/exports"; do
+    key=${kv%%=*}
+    grep -q "^$key=" "$CONF" || echo "$kv" >> "$CONF"
+done
 
-systemctl restart tesla-gadget.service tesla-live.service
+systemctl restart sentry-viewer.service tesla-gadget.service tesla-live.service
 # 成功: 丢弃快照, 让新配置成为基线; 之后 cleanup 不再回滚。
 tsf_state_commit "$TSF_STATE_DIR"
 TSF_COMMITTED=1

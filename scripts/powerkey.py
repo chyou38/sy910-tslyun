@@ -165,8 +165,9 @@ def run_action(name, why):
         log("%s → %s (不动作)" % (why, label))
         return
     log("%s → %s: %s" % (why, label, " ".join(cmd)))
-    # 长按切 AP 的反馈按需求闪两下
-    blink(2 if name == "ap" else 3)
+    # 长按切 AP 的反馈按需求闪两下; 用户关掉 LED 时不要闪
+    if conf().get("led", True):
+        blink(2 if name == "ap" else 3)
     try:
         r = subprocess.run(cmd, timeout=600, capture_output=True, text=True)
         tail = ((r.stdout or "") + (r.stderr or "")).strip().replace("\n", " ")[-200:]
@@ -185,7 +186,7 @@ def main():
     while True:
         if not wait_change(1.0):
             if not edge_warned:
-                log("未收到边沿中断, 退化为轮询")
+                log("边沿中断不可用, 改用轮询")
                 edge_warned = True
             continue
         lv = level()

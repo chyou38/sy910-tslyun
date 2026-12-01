@@ -177,14 +177,14 @@ class ActiveSentrySyncTests(unittest.TestCase):
             self.run_sync(("RecentClips",), lambda *a, **kw: 0)
 
     def test_active_sentry_uses_active_gate_only(self):
+        # C 型架构不再向缓存区搬运原片; 这里验证哨兵通道能登记成功, 且不落 copy_entry。
         calls = []
         def copy(*a, **kw):
             calls.append(kw)
             return self.entry.size
         copied, _ = self.run_sync(("SentryClips",), copy)
         self.assertEqual(copied, 1)
-        self.assertTrue(calls[0].get("allow_active"))
-        self.assertFalse(calls[0].get("hold"))
+        self.assertEqual(calls, [])
 
 
 class _FakeEntry:

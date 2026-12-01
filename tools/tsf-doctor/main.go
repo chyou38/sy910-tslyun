@@ -53,7 +53,7 @@ type Report struct {
 
 var (
 	baseURL    = flag.String("base", "http://127.0.0.1", "本地服务地址")
-	archive    = flag.String("archive", envDefault("TSF_ARCHIVE", "/mnt/tsf-storage/tsf-data/archive"), "归档区目录")
+	archive    = flag.String("archive", envDefault("TSF_ARCHIVE", "/mnt/tsf-storage/tsf-data/cache"), "缓存/归档区目录")
 	user       = flag.String("user", os.Getenv("TSF_DOCTOR_USER"), "HTTP Basic 用户名")
 	pass       = flag.String("pass", os.Getenv("TSF_DOCTOR_PASS"), "HTTP Basic 密码")
 	cookie     = os.Getenv("TSF_DOCTOR_COOKIE")

@@ -236,7 +236,7 @@ func (c *collector) otgNow() OTG {
 		(state == "configured" || state == "addressed" || state == "suspended") &&
 		strings.ToLower(speed) != "unknown"
 	lunFile := ""
-	fns, _ := filepath.Glob("/sys/kernel/config/usb_gadget/g1/functions/mass_storage*/lun.0/file")
+	fns, _ := filepath.Glob("/sys/kernel/config/usb_gadget/*/functions/mass_storage*/lun.0/file")
 	if len(fns) > 0 {
 		lunFile = readOne(fns[0])
 	}
@@ -258,8 +258,8 @@ func (c *collector) otgNow() OTG {
 }
 
 func (c *collector) collectFiles() ([]string, []string, []string, []string, HB) {
-	// watch.log 只在启动时读一次全量，之后只读末尾 32KB；OTG 事件在内存里合并去重。
-	watchPath := filepath.Join(c.logDir, "watch.log")
+	// tesla-gadget-watch.log 只在启动时读一次全量，之后只读末尾 32KB；OTG 事件在内存里合并去重。
+	watchPath := filepath.Join(c.logDir, "tesla-gadget-watch.log")
 	var watch []string
 	if !c.watchLoaded {
 		watch = tailLines(watchPath, 14000, 2*1024*1024)
@@ -268,7 +268,7 @@ func (c *collector) collectFiles() ([]string, []string, []string, []string, HB) 
 		watch = tailLines(watchPath, 1200, 32*1024)
 	}
 	gadget := tailLines(filepath.Join(c.logDir, "tesla-gadget.log"), 20, 16*1024)
-	sync := tailLines(filepath.Join(c.logDir, "tesla-sync.log"), 20, 16*1024)
+	sync := tailLines(filepath.Join(c.logDir, "tesla-live.log"), 20, 16*1024)
 	health := tailLines(filepath.Join(c.logDir, "health.log"), 8, 16*1024)
 	hb := lastHB(watch)
 	events := mergeEvents(c.watchEvents, pick(watch, 12), 12)
@@ -505,7 +505,7 @@ func (c *collector) statusJSON() []byte {
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:8099", "监听地址（只建议回环）")
-	logDir := flag.String("log-dir", "/opt/tesla-sentry", "watch/gadget/sync/health 日志目录")
+	logDir := flag.String("log-dir", "/opt/tesla-sentry", "gadget-watch/gadget/live/health 日志目录")
 	unit := flag.String("unit", "sentry-viewer.service", "用于解码错误统计的 systemd unit")
 	interval := flag.Duration("interval", 2*time.Second, "文件/OTG 采样间隔")
 	once := flag.Bool("once", false, "只采集一次并输出 JSON（测试用）")

@@ -61,6 +61,15 @@ def _load_conf(path="/etc/tesla-sentry.conf"):
 
 _load_conf()
 
+# 显式 TSF_DIR 时, /etc/tesla-sentry.conf 里指向默认安装目录的路径必须跟着搬,
+# 否则测试/便携安装会被 TSF_SETTINGS/TSF_AUTH_FILE/TSF_LIB 等旧键覆盖回 /opt。
+_explicit_dir = os.environ.get("TSF_DIR", "").strip()
+if _explicit_dir:
+    _old_dir = "/opt/tesla-sentry"
+    for _k, _v in list(os.environ.items()):
+        if _k.startswith("TSF_") and _k != "TSF_DIR" and _v.startswith(_old_dir):
+            os.environ[_k] = _explicit_dir.rstrip("/") + _v[len(_old_dir):]
+
 # 安装根目录统一入口: --dir 自定义目录时所有状态文件都必须跟着走。
 # 不能只依赖 /opt/tesla-sentry 默认值, 否则 auth.conf/settings.json 会和安装目录分家。
 RUNTIME_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
@@ -90,9 +99,11 @@ PORT = int(os.environ.get("TSF_PORT", "80"))
 DOCTOR_BIN = os.environ.get("TSF_DOCTOR_BIN", os.path.join(RUNTIME_DIR, "bin", "tsf-doctor"))
 DOCTOR_HISTORY = os.environ.get("TSF_DOCTOR_HISTORY", os.path.join(RUNTIME_DIR, "doctor-history.jsonl"))
 DOCTOR_LOG_DIR = os.environ.get("TSF_LOG_DIR", RUNTIME_DIR)
-DOCTOR_WATCH_LOG = os.path.join(DOCTOR_LOG_DIR, "watch.log")
+# SY910 现场实际日志名: OTG 看门狗写 tesla-gadget-watch.log, 在线同步写 tesla-live.log。
+# 旧版按 ROCK 时代的 watch.log/tesla-sync.log 去读, 体检页一直拿不到真实日志。
+DOCTOR_WATCH_LOG = os.path.join(DOCTOR_LOG_DIR, "tesla-gadget-watch.log")
 DOCTOR_GADGET_LOG = os.path.join(DOCTOR_LOG_DIR, "tesla-gadget.log")
-DOCTOR_SYNC_LOG = os.path.join(DOCTOR_LOG_DIR, "tesla-sync.log")
+DOCTOR_SYNC_LOG = os.path.join(DOCTOR_LOG_DIR, "tesla-live.log")
 DOCTOR_HEALTH_LOG = os.path.join(DOCTOR_LOG_DIR, "health.log")
 DOCTOR_HISTORY_LOGS = os.path.join(DOCTOR_LOG_DIR, "doctor-history-logs")
 TSF_SYSD_URL = os.environ.get("TSF_SYSD_URL", "http://127.0.0.1:8099/status")
@@ -223,7 +234,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.195"
+APP_VERSION = "3.2.196"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -652,7 +663,12 @@ OTA_SIDECARS = (
     ("scripts/ap-portal.py", "ap-portal.py", b"import ", 500),
     ("scripts/powerkey.py", "powerkey.py", b"import ", 1000),
     ("scripts/tsf-config.py", "tsf-config.py", b"import ", 5000),
+    # 网页「使用此盘/初始化」直接调用这两个脚本; 不随 OTA 更新会一直跑旧逻辑
+    ("scripts/storage-init.sh", "storage-init.sh", b"#!/bin/sh", 1000),
+    ("scripts/storage-use.sh", "storage-use.sh", b"#!/bin/sh", 1000),
     ("tsf-vpu-transcode.sh", "tsf-vpu-transcode.sh", b"#!/bin/sh", 1000),
+    # 主程序 import 的镜像只读模块: 缺了它升级后所有 img:// 读路径直接崩
+    ("imgsrc.py", "imgsrc.py", b"#!/usr/bin/env python3", 1000),
 )
 # tsf-wifi-reginit.sh 落在 /usr/local/sbin, 不属安装目录, 不参与 OTA 覆盖
 
@@ -4660,6 +4676,7 @@ function ovCompositePreload(main, nextIx) {
 /* 播完当前合成段: B 已就绪就原地交换 DOM, 没就绪就先冻住最后一帧再等 canplay */
 function ovCompositeAdvance(cell, a) {
   if (!cell || !a || !a._composite) return;
+  const gen = ovGen;   /* 快速切事件/重建时, 旧的 B 交换和 2.5s 兜底必须作废 */
   const nextIx = (ovClipIx || 0) + 1;
   const n = ovTL.n || groupVideos((ovEv && ovEv.videos) || []).length || 1;
   if (nextIx >= n) return;
@@ -4702,6 +4719,7 @@ function ovCompositeAdvance(cell, a) {
   let done = false;
   const onCan = () => {
     if (done) return;
+    if (gen !== ovGen) return;
     done = true;
     try { b.removeEventListener('canplay', onCan); } catch (e) {}
     if (!swap()) ovClip(nextIx, true);
@@ -4709,6 +4727,7 @@ function ovCompositeAdvance(cell, a) {
   try { b.addEventListener('canplay', onCan); } catch (e) {}
   setTimeout(() => {
     if (done) return;
+    if (gen !== ovGen) return;
     done = true;
     try { b.removeEventListener('canplay', onCan); } catch (e) {}
     ovClip(nextIx, true);
@@ -4976,6 +4995,9 @@ function ovSetQuality(q, opts) {
   try { if (opts.persist !== false) localStorage.setItem('ovq', q); } catch (e) {}
   const btn = document.getElementById('ovq');
   if (btn) { btn.textContent = ovQLabel(q); btn.classList.toggle('hi', q !== '360p'); }
+  /* 合成播放器按 compositeQ()->effQ()->curQ 取档; 只改 ovQ 会让下一段跳回旧清晰度。 */
+  curQ = q;
+  try { localStorage.setItem(Q_STORE_KEY, curQ); } catch (e) {}
   const vs = ovVids();
   if (!vs.length) return;
   const gen = ovGen;   /* 连点换档时, 旧档位的延迟 src 赋值必须作废 */
@@ -5724,12 +5746,12 @@ function openDeepLink() {
           setTimeout(() => cd.classList.remove('flash'), 1800);
         }
         ovOpen(ev);
+        if (cam) setCam(cam);
       } else {
         ovOpenFull(ev);
+        if (cam) setCam(cam);
       }
     }, 0);
-    const cam = new URLSearchParams(location.search).get('cam');
-    if (cam) setCam(cam);
     if (q.get('exp') === '1') setTimeout(openExport, 600);
     return;
   }
@@ -6706,6 +6728,7 @@ function renderClip() {
     const cell = document.createElement('div'); cell.className = 'vcell';
     cell.dataset.cam = v.cam || '';
     const vid = document.createElement('video');
+    const srcGen = (vid._srcGen = (vid._srcGen || 0) + 1);
     /* 画质按用户选择: 先拿同档位的 15 秒预缓冲秒开, 播到 14 秒无缝切完整档;
        预缓冲没命中时后端先给原画 + 后台马上转, 这里轮询到预览就原地热切,
        不再出现「选了 360p 却整段放原画」 */
@@ -6742,7 +6765,9 @@ function renderClip() {
       fetch(vid._fullUrl + sep0 + 'probe=1', {headers: {Range: 'bytes=0-0'}, cache: 'no-store'})
         .then(r => r.headers.get('X-TSF-Variant') || '')
         .then(note => {
-          if (!vid.isConnected || !note || vid._preview) return;
+          /* 探测回调不能在 renderClip 刚赋值 vid.src 之前插进来; 放到下一拍执行。 */
+          setTimeout(() => {
+          if (!vid.isConnected || !note || vid._preview || vid._srcGen !== srcGen) return;
           vid._preview = true; vid._wantPreview = true;
           const t0 = vid.currentTime || 0;
           vid.src = v.url + '?q=360p&preview=' + PREV_SEC +
@@ -6754,6 +6779,7 @@ function renderClip() {
           vid.addEventListener('loadedmetadata', () => {
             try { if (t0 > 0.2) vid.currentTime = t0; } catch (e) {}
           }, {once: true});
+          }, 0);
         }).catch(() => {});
     }
     if (!vid._composite && seekTo < PREV_SEC - 1) {
@@ -8053,8 +8079,8 @@ function doPushFeishu() {
   if (!cur) return;
   const sel = [...document.querySelectorAll('#expchks input:checked')].map(c => c.value);
   if (!sel.length) { toast('请至少选择一路'); return; }
-  const telOk = !!(TEL && TEL.frames && TEL.frames.length);
-  const wm = document.getElementById('expwm').checked && telOk;
+  /* 水印只依赖时间和地点, 不依赖 SEI 遥测; 停车哨兵无遥测时也应能加时间/地点水印。 */
+  const wm = document.getElementById('expwm').checked;
   closeExport();
   /* 不再用浏览器 MediaRecorder 实时录制(会把页面锁住 1 分钟), 改交设备后台合成 + 自动推送 */
   startServerExport(sel, wm, true);
@@ -10341,7 +10367,11 @@ async function storageUse(dev) {
     toast(j.ok ? '✅ ' + j.msg : '❌ ' + j.msg);
     if (j.ok && j.msg.indexOf('刷新') >= 0) setTimeout(() => location.reload(), 4000);
     else refreshStorage();
-  } catch (e) { toast('❌ 切换失败'); }
+  } catch (e) {
+    /* 切换脚本会停 sentry-viewer 再改配置, HTTP 连接可能当场断开; 不能只报失败就停住。 */
+    toast('⏳ 切换已提交, 服务重启中, 8 秒后自动刷新...');
+    setTimeout(() => location.reload(), 8000);
+  }
 }
 async function storageFormat(dev) {
   if (storageData && storageData.host_connected) { toast('❌ OTG 已连接主机, 请先拔出数据线'); return; }
@@ -11004,7 +11034,17 @@ IMG = os.environ.get("TSF_IMG", "/root/teslacam.img")
 MNT = os.environ.get("TSF_MNT", "/tmp/teslamnt")
 LOOPDEV = os.environ.get("TSF_LOOP", "/dev/loop3")
 LOSETUP = os.environ.get("TSF_LOSETUP") or "losetup"
-GADGET_DIR = os.environ.get("TSF_GADGET", "/sys/kernel/config/usb_gadget/g1")
+def _default_gadget_dir():
+    """SY910 的 gadget 名是 sy910; 旧 ROCK 配置是 g1。启动时按现场存在的目录选。"""
+    base = "/sys/kernel/config/usb_gadget"
+    for n in ("sy910", "g1"):
+        d = os.path.join(base, n)
+        if os.path.isdir(d):
+            return d
+    return os.path.join(base, "sy910")
+
+
+GADGET_DIR = os.environ.get("TSF_GADGET", _default_gadget_dir())
 CAR_ACTIVE_SEC = float(os.environ.get("TSF_SENTRY_IDLE_MIN", "3")) * 60
 USB_AUTO_DETACH = int(os.environ.get("TSF_USB_AUTO_DETACH", "180"))  # 秒, 无操作自动恢复导出
 # 跨进程 U 盘互斥: 网页挂载(排他) / tesla-sync.sh(排他) / usb-selfheal.sh(排他) /
@@ -11779,13 +11819,14 @@ def _wpa_apply(n, store=None):
 
 
 def _nm_wired_con():
-    """找 NetworkManager 里绑定 end1 的连接名, 找不到就用默认名。"""
+    """找 NetworkManager 里绑定有线网卡的连接名(end1/enx*/eth*), 找不到就用默认名。"""
     try:
         r = subprocess.run(["nmcli", "-t", "-f", "NAME,DEVICE", "con", "show"],
                            capture_output=True, text=True, timeout=10).stdout
         for ln in r.splitlines():
-            if ln.endswith(":end1"):
-                return ln.rsplit(":", 1)[0]
+            name, _sep, dev = ln.rpartition(":")
+            if dev == "end1" or dev.startswith(("enx", "eth")):
+                return name
     except Exception:
         pass
     return "Wired connection 1"
@@ -12284,8 +12325,20 @@ _5G_CH = (36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
           128, 132, 136, 140, 144, 149, 153, 157, 161, 165)
 
 
+def _wlan_iface():
+    """SY910 板载无线是 wlan0; 旧 ROCK 镜像可能叫 wlp1s0。按 /sys/class/net 实际名字选。"""
+    try:
+        for n in os.listdir("/sys/class/net"):
+            if n == "wlan0" or n.startswith("wlp"):
+                if os.path.isdir("/sys/class/net/%s/wireless" % n):
+                    return n
+    except OSError:
+        pass
+    return "wlan0"
+
+
 def _sta_freq():
-    out = subprocess.run(["iw", "dev", "wlp1s0", "link"], capture_output=True, text=True, timeout=10).stdout
+    out = subprocess.run(["iw", "dev", _wlan_iface(), "link"], capture_output=True, text=True, timeout=10).stdout
     m = re.search(r"freq:\s*(\d+)", out)
     return int(m.group(1)) if m else 0
 
@@ -12293,7 +12346,7 @@ def _sta_freq():
 def _sta_dfs(freq):
     # 内核监管域标记为 radar detection 的信道: 仅 iwlwifi 能在其上做 AP CAC
     try:
-        phy = os.path.basename(os.readlink("/sys/class/net/wlp1s0/phy80211"))
+        phy = os.path.basename(os.readlink("/sys/class/net/%s/phy80211" % _wlan_iface()))
         out = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True, timeout=10).stdout
         for ln in out.splitlines():
             if re.match(r"\s*\*\s*%d\.0 MHz" % freq, ln):
@@ -12305,7 +12358,7 @@ def _sta_dfs(freq):
 
 def _wifi_driver():
     try:
-        return os.path.basename(os.readlink("/sys/class/net/wlp1s0/device/driver"))
+        return os.path.basename(os.readlink("/sys/class/net/%s/device/driver" % _wlan_iface()))
     except Exception:
         return ""
 
@@ -12313,7 +12366,7 @@ def _wifi_driver():
 def _chan_no_ir(freq):
     # 网卡固件监管(如 Intel self-managed)标 no IR 的信道不能建 AP
     try:
-        phy = os.path.basename(os.readlink("/sys/class/net/wlp1s0/phy80211"))
+        phy = os.path.basename(os.readlink("/sys/class/net/%s/phy80211" % _wlan_iface()))
         out = subprocess.run(["iw", "phy", phy, "info"], capture_output=True, text=True, timeout=10).stdout
         for ln in out.splitlines():
             if re.match(r"\s*\*\s*%d\.0 MHz" % freq, ln):
@@ -14227,23 +14280,25 @@ def live_latest():
     """缓存里最新的 RecentClips 片段组与其入库时间 (秒); 没有返回 ("", 0)。
     片段由 tesla-live-sync.py 在后台持续只读同步进缓存 (不打断车机), 延时约 1~2 分钟。"""
     base = os.path.join(ARCHIVE, "RecentClips")
+    cands = []
     try:
-        cands = sorted((n for n in _safe_listdir(base)
-                        if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", n)
-                        and os.path.isdir(os.path.join(base, n))), reverse=True)
+        cands = [n for n in _safe_listdir(base)
+                 if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", n)
+                 and os.path.isdir(os.path.join(base, n))]
     except OSError:
-        return "", 0.0
-    for name in cands:
-        d = os.path.join(base, name)
-        files = _safe_listdir(d)
-        if not any(f.lower().endswith(".mp4") for f in files):
+        pass
+    # 新架构原片只在镜像里: 从索引补 RecentClips 的平铺事件组, 不能只靠缓存目录。
+    for rel in _clips_index():
+        parts = str(rel).split("/")
+        if len(parts) == 3 and parts[0] == "RecentClips":
+            grp = parts[1][:19]
+            if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", grp):
+                cands.append(grp)
+    for name in sorted(set(cands), reverse=True):
+        srcs = _event_src_files("RecentClips", name)
+        if not srcs:
             continue
-        newest = 0.0
-        for f in files:
-            try:
-                newest = max(newest, os.path.getmtime(os.path.join(d, f)))
-            except OSError:
-                pass
+        newest = _event_newest_mtime("RecentClips", name)
         return name, newest
     return "", 0.0
 
@@ -16531,8 +16586,8 @@ def _doctor_bootlog_build(boot_id, path, started, gen=0):
         watch = _doctor_read_text(DOCTOR_WATCH_LOG, 8 * 1024 * 1024)
         health = _doctor_read_text(DOCTOR_HEALTH_LOG, 3 * 1024 * 1024)
         gadget = _doctor_read_text(os.path.join(DOCTOR_LOG_DIR, "tesla-gadget.log"), 512 * 1024)
-        sync = _doctor_read_text(os.path.join(DOCTOR_LOG_DIR, "tesla-sync.log"), 512 * 1024)
-        watch_boot = _doctor_since_lines(watch, r"\[(\d\d-\d\d \d\d:\d\d):", boot_md)
+        sync = _doctor_read_text(DOCTOR_SYNC_LOG, 512 * 1024)
+        watch_boot = _doctor_since_lines(watch, r"\[(\d{4}-\d\d-\d\d \d\d:\d\d):", boot_ymd)
         health_boot = _doctor_since_lines(health, r"^(\d\d-\d\d \d\d:\d\d)", boot_md)
         gadget_boot = _doctor_since_lines(gadget, r"\[(\d{4}-\d\d-\d\d \d\d:\d\d):", boot_ymd)
         sync_boot = _doctor_since_lines(sync, r"\[(\d{4}-\d\d-\d\d \d\d:\d\d):", boot_ymd)
@@ -16560,7 +16615,8 @@ def _doctor_bootlog_build(boot_id, path, started, gen=0):
             "生成时间: " + time.strftime("%Y-%m-%d %H:%M:%S"),
             "本次开机: " + boot_dt.strftime("%Y-%m-%d %H:%M:%S"),
             "开机时长: %.1f 小时" % max(0.0, (time.time() - started) / 3600.0),
-            "统计: watch.log %d 行 / health.log %d 行 / systemd journal %d 行 / dmesg %d 行" % (
+            "统计: %s %d 行 / health.log %d 行 / systemd journal %d 行 / dmesg %d 行" % (
+                os.path.basename(DOCTOR_WATCH_LOG),
                 len(watch_boot), len(health_boot), len(jlines), len(dmesg.splitlines())),
             "统计: MPP NULL %d 次 / wait task break %d 次" % (mpp_count, mpp_reason),
             "来源: 本次开机至今；systemd journal 为本次开机全部服务，watch/health 已按开机时间过滤",
@@ -16568,10 +16624,10 @@ def _doctor_bootlog_build(boot_id, path, started, gen=0):
         if jerr:
             head.append("journal 读取告警: " + jerr.replace("\n", " "))
         body = "\n".join(head) + "\n\n"
-        body += "===== watch.log（本次开机） =====\n" + "\n".join(watch_boot) + "\n\n"
+        body += "===== %s（本次开机） =====\n" % os.path.basename(DOCTOR_WATCH_LOG) + "\n".join(watch_boot) + "\n\n"
         body += "===== health.log（本次开机） =====\n" + "\n".join(health_boot) + "\n\n"
         body += "===== tesla-gadget.log（本次开机） =====\n" + "\n".join(gadget_boot) + "\n\n"
-        body += "===== tesla-sync.log（本次开机） =====\n" + "\n".join(sync_boot) + "\n\n"
+        body += "===== %s（本次开机） =====\n" % os.path.basename(DOCTOR_SYNC_LOG) + "\n".join(sync_boot) + "\n\n"
         body += "===== systemd journal（本次开机，全部服务） =====\n" + journal + "\n\n"
         body += "===== dmesg（本次开机） =====\n" + dmesg + "\n"
         tmp = path + ".tmp-" + os.urandom(4).hex()
@@ -17227,16 +17283,12 @@ def _ev_files(d):
 
 
 def _pick_clip(cat, name):
-    """按 event.json 的 camera + timestamp 找出触发摄像头那一路的 mp4, 返回 (文件路径, 触发偏移秒, meta);
-    对不上时回落到前视。找不到任何片段返回 (None, 0, meta)。"""
-    d = os.path.join(ARCHIVE, cat, name)
-    meta = {}
-    try:
-        with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        meta = {}
-    files = _ev_files(d)
+    """按 event.json 的 camera + timestamp 找出触发摄像头那一路的 mp4, 返回 (源, 触发偏移秒, meta);
+    对不上时回落到前视。源可能是缓存区真实文件或 img://, 调用方按自身需要物化。
+    找不到任何片段返回 (None, 0, meta)。"""
+    meta = _event_meta(cat, name)
+    srcs = _event_src_files(cat, name)
+    files = sorted(srcs)
     if not files:
         return None, 0.0, meta
     cam_key = CAM_SUFFIX.get(int(meta.get("camera")) if str(meta.get("camera", "")).strip().isdigit() else -1)
@@ -17253,9 +17305,9 @@ def _pick_clip(cat, name):
                 continue
             off = (ts - s).total_seconds()
             if 0 <= off <= 70 and f.rsplit("-", 1)[-1][:-4] == cam_key:
-                return os.path.join(d, f), max(0.0, min(off, 60.0)), meta
+                return srcs[f], max(0.0, min(off, 60.0)), meta
     front = [f for f in files if f.endswith("-front.mp4")]
-    return os.path.join(d, front[0] if front else files[0]), 1.0, meta
+    return srcs[front[0] if front else files[0]], 1.0, meta
 
 
 def _trigger_frame(cat, name, force=False):
@@ -17850,12 +17902,18 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     有行车遥测(SEI)且设备上有字体时, 烧录与网页同款的行车信息水印 (手动保存的行车片段即有遥测;
     停车哨兵片段没有, 不烧)。"""
     h, kbps = VID_Q.get(quality) or VID_Q["480p"]
+    src = fp
+    if str(src).startswith(IMG_URL):
+        src = _materialize(fp) or ""
+        if not src or not os.path.isfile(src):
+            raise RuntimeError("镜像片段读取失败, 请稍后再试")
+    meta = _event_meta_from_src(fp)
     dur = max(10, min(60, int(dur or 30)))
     ss = max(0.0, float(off) - 5.0)       # 触发点前 5 秒, 能看到"人走过来"的过程
     # 手动保存的片段: 触发点常在片段末尾, "前5秒起截"会只剩几秒。
     # 按实际时长钳制: 起点往前挪, 保证凑满 dur 秒且不越过片段末尾。
     try:
-        clip_dur = probe_duration(fp) or 0.0
+        clip_dur = probe_duration(src) or 0.0
         if clip_dur > 0:
             dur = max(5, min(dur, int(clip_dur)))
             ss = max(0.0, min(ss, clip_dur - dur))
@@ -17864,15 +17922,9 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     ass = ""
     try:
         if dur >= 10:
-            meta = {}
-            try:
-                with open(os.path.join(os.path.dirname(fp), "event.json"), encoding="utf-8", errors="ignore") as f:
-                    meta = json.load(f) or {}
-            except Exception:
-                meta = {}
             # 单路是 scale=-2:h, 真实宽度由源宽高比决定 (特斯拉原片 4:3 → 720p 只有 960 宽)。
             # ASS 的 PlayRes 必须等于真实输出尺寸, 否则 x 坐标会被按比例压缩而字号不变。
-            sw, sh = probe_size(fp) or (1280, 960)
+            sw, sh = probe_size(src) or (1280, 960)
             ow = max(2, int(round(sw * float(h) / max(1, sh) / 2.0)) * 2)
             ass = _wm_ass(fp, ss, dur, meta, size=(ow, h)) or ""
     except Exception:
@@ -17894,7 +17946,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     hw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
               VPU_FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
               "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
-              "-ss", "%.2f" % ss, "-t", str(dur), "-i", fp,
+              "-ss", "%.2f" % ss, "-t", str(dur), "-i", src,
               "-vf", hw_vf, "-pix_fmt", "yuv420p",
               "-c:v", "h264_rkmpp",
               "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2), "-bufsize", "%dk" % (kbps * 3),
@@ -17902,7 +17954,7 @@ def _make_push_video(fp, off, quality="480p", dur=30):
     vf = "scale=-2:%d" % h + sub_chain
     sw_cmd = ["sh", "-c", 'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"',
               FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "4",
-              "-ss", "%.2f" % ss, "-t", str(dur), "-i", fp,
+              "-ss", "%.2f" % ss, "-t", str(dur), "-i", src,
               "-vf", vf,
               "-c:v", "libx264", "-preset", "superfast",
               "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2), "-bufsize", "%dk" % (kbps * 3),
@@ -18067,13 +18119,7 @@ def _feishu_send_media(conf, file_key, image_key="", file_name="", duration=0):
 
 def _feishu_card(conf, cat, name, img_key=None, test=False):
     """拼一张飞书卡片 (标题/时间/位置/原因/镜头/封面/查看按钮)"""
-    d = os.path.join(ARCHIVE, cat, name)
-    meta = {}
-    try:
-        with open(os.path.join(d, "event.json"), encoding="utf-8", errors="ignore") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        pass
+    meta = _event_meta(cat, name)
     cat_name, color, detail = _reason_info(meta.get("reason"))
     if cat == "SavedClips" and not str(meta.get("reason", "")).startswith("sentry_"):
         cat_name, color = "手动保存", "grey"
@@ -18085,7 +18131,7 @@ def _feishu_card(conf, cat, name, img_key=None, test=False):
     except Exception:
         pass
     loc = " ".join(x for x in (meta.get("city") or "", meta.get("street") or "") if x).strip() or "位置未知"
-    nclip = len(_ev_files(d))
+    nclip = len(_event_src_files(cat, name))
     title = ("🧪 [测试] " if test else "🚨 ") + cat_name + (" · " + cam if cam else "")
     fields = [("时间", when), ("位置", loc), ("触发原因", detail)]
     if cam:
@@ -18122,13 +18168,7 @@ def _feishu_media_card(m, img_key=None, size=0):
     dur = float(m.get("dur") or 0)
     mb = float(size or m.get("size") or 0) / 1048576.0
     # 位置/时间沿用事件 event.json, 和旧「手动保存」卡片显示的一致
-    ev = {}
-    try:
-        with open(os.path.join(ARCHIVE, str(m.get("cat") or ""), str(m.get("name") or ""),
-                               "event.json"), encoding="utf-8", errors="ignore") as f:
-            ev = json.load(f) or {}
-    except Exception:
-        ev = {}
+    ev = _event_meta(str(m.get("cat") or ""), str(m.get("name") or ""))
     loc = " ".join(x for x in (ev.get("city") or "", ev.get("street") or "") if x).strip() or "位置未知"
     when = str(ev.get("timestamp") or "").replace("T", " ")[:19]
     try:
@@ -18408,12 +18448,7 @@ def login_notice_async(ip="", ua="", method="网页登录"):
 
 def _app_event_payload(cat, name):
     """从 event.json 拼 APP 通知标题/正文/深链; 不依赖飞书是否启用。"""
-    meta = {}
-    try:
-        with open(os.path.join(ARCHIVE, cat, name, "event.json"), encoding="utf-8", errors="ignore") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        meta = {}
+    meta = _event_meta(cat, name)
     cat_name, _color, detail = _reason_info(meta.get("reason"))
     if cat == "SavedClips" and not str(meta.get("reason", "")).startswith("sentry_"):
         cat_name, detail = "手动保存", "手动保存"
@@ -18519,7 +18554,7 @@ def _app_service_checks(live):
     add("缓存", os.path.isdir(ARCHIVE), ARCHIVE if os.path.isdir(ARCHIVE) else "目录不可用")
     add("通知", bool(conf.get("app_enabled") and str(conf.get("app_token") or "").strip()),
         "APP 通道已开" if conf.get("app_enabled") else "APP 通道未开")
-    add("Wi-Fi", _app_net_up("wlp1s0"), "wlp1s0")
+    add("Wi-Fi", _app_net_up(_wlan_iface()), _wlan_iface())
     add("Tailscale", _app_net_up("tailscale0"), "tailscale0")
     add("存储", storage_ready(), "可读" if storage_ready() else "未就绪")
     ok = sum(1 for x in items if x["ok"])
@@ -18673,7 +18708,8 @@ def notify_push(cat, name, test=False, force_thumb=None):
     try:
         if use_dm:
             _feishu_send_dm(conf, card)
-            return True, "已推送到你的飞书私聊" + warn
+            _rid, _rtype = _dm_target(conf)
+            return True, ("已推送到飞书群" if _rtype == "chat_id" else "已推送到你的飞书私聊") + warn
         j = _post_json(hook, {"msg_type": "interactive", "card": card})
         code = j.get("code", j.get("StatusCode", -1))
         if code not in (0, None):
@@ -18681,6 +18717,55 @@ def notify_push(cat, name, test=False, force_thumb=None):
     except Exception as ex:
         return False, "推送失败: %s" % str(ex)[:140]
     return True, "已推送到飞书群" + warn
+
+
+def _latest_event():
+    """最新一条哨兵/手动保存事件 (按事件名时间戳比较); 没有返回 ("", "")。"""
+    best = ("", "")
+    best_ts = -1.0
+    for cat in ("SentryClips", "SavedClips"):
+        for name in _index_event_names(cat)[:8]:
+            if not _event_src_files(cat, name):
+                continue
+            ts = _ev_ts(name)
+            if ts > best_ts:
+                best_ts, best = ts, (cat, name)
+    return best
+
+
+def push_latest_once(thumb_only=False):
+    """电源键短按: 推最新事件; thumb_only=True 只发封面卡片, 不转码视频。"""
+    conf = notify_conf()
+    dm = _dm_ready(conf)
+    hook = str(conf.get("webhook") or "").strip()
+    use_dm = dm and (conf.get("mode") != "group" or not hook)
+    if not use_dm and not hook:
+        print("未配置推送: 需要 App ID/Secret + 接收人, 或群机器人 webhook", flush=True)
+        return 2
+    cat, name = _latest_event()
+    if not cat:
+        print("没有可推送的事件 (缓存/镜像清单为空)", flush=True)
+        return 3
+    if not thumb_only:
+        ok, msg = notify_push(cat, name)
+        print(msg, flush=True)
+        return 0 if ok else 4
+    try:
+        jpg, _meta = _trigger_frame(cat, name, force=True)
+        img_key = _feishu_upload(conf, jpg) if jpg else None
+        card = _feishu_card(conf, cat, name, img_key=img_key)
+        if use_dm:
+            _feishu_send_dm(conf, card)
+        else:
+            j = _post_json(hook, {"msg_type": "interactive", "card": card})
+            code = j.get("code", j.get("StatusCode", -1))
+            if code not in (0, None):
+                raise RuntimeError("%s (code=%s)" % (j.get("msg") or j.get("StatusMessage") or "发送失败", code))
+        print("已推送最新事件封面: %s/%s" % (cat, name), flush=True)
+        return 0
+    except Exception as ex:
+        print("推送失败: %s" % str(ex)[:200], flush=True)
+        return 4
 
 
 _WATCH_ALERT_LAST = {"ts": 0.0, "msg": ""}
@@ -18758,7 +18843,8 @@ def notify_retry_delay(tries):
 
 
 def notify_scan():
-    """扫一遍缓存, 把新出现的哨兵事件推给飞书; 返回本轮推送条数"""
+    """扫一遍镜像清单, 把新出现的哨兵事件推给飞书; 返回本轮推送条数。
+    新架构原片不落缓存区, 不能再用 os.listdir(ARCHIVE) 判断新事件。"""
     conf = notify_conf()
     if not conf.get("enabled") or not (_dm_ready(conf) or str(conf.get("webhook") or "").strip()):
         return 0
@@ -18774,62 +18860,44 @@ def notify_scan():
     for cat in cats:
         if sent >= 3:
             break
-        base = os.path.join(ARCHIVE, cat)
-        if not os.path.isdir(base):
-            continue
-        for name in sorted(os.listdir(base)):
-            if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
-                continue
+        for name in _index_event_names(cat):
+            if sent >= 3:
+                break
             key = cat + "/" + name
-            if key in seen:
+            if key in seen or retry.get(key, 0) > now:
                 continue
-            if retry.get(key, 0) > now:
-                continue            # 网络/飞书暂时失败: 退避后再试, 不永久丢弃
             if _archive_event_pending(cat, name):
-                continue            # 缓存还没完成: 等下一轮, 不抢在缓存前推送
-            d = os.path.join(base, name)
-            newest = 0.0
-            try:
-                for f in os.listdir(d):
-                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
-            except OSError:
                 continue
+            srcs = _event_src_files(cat, name)
+            if not srcs:
+                continue
+            newest = _event_newest_mtime(cat, name)
             if now - newest < delay:
-                continue                     # 还在同步写入, 下一轮再看
-            # 两道判定:
-            # (1) 目录名里的日期 = 事件真实发生时间(车机时钟)。车机U盘循环覆盖后
-            #     tesla-sync 会把旧片段重新缓存, 复制出来的文件 mtime 是"复制时刻",
-            #     只看 mtime 会把几天前的事件当新事件推出去。所以超过 24h 的直接记账不推
-            #     (留 24h 余量足以吸收车机与盒子的时区偏差)。
-            # (2) 新鲜度仍按 mtime: 保留"还在写入就不推""超过 6h 不补"的原语义。
+                continue
             ev_ts = _ev_ts(name)
             if ev_ts and now - ev_ts > 24 * 3600:
-                seen[key] = int(now)         # 历史回灌(一天以前的片段), 不推
+                seen[key] = int(now)
                 tries.pop(key, None)
                 retry.pop(key, None)
                 continue
             if first or now - newest > 6 * 3600:
-                seen[key] = int(now)         # 首次启用不补历史; 太旧的(>6h)也不补
+                seen[key] = int(now)
                 tries.pop(key, None)
                 retry.pop(key, None)
                 continue
             ok, msg = notify_push(cat, name)
             st["last"] = {"at": int(time.time()), "ok": ok, "msg": msg, "ev": key}
             if ok:
-                sent += 1
                 seen[key] = int(now)
                 tries.pop(key, None)
                 retry.pop(key, None)
+                sent += 1
             else:
                 tries[key] = tries.get(key, 0) + 1
-                # 飞书域名/4G 路由抖动是短时故障, 不能 3 次就永久记账;
-                # 保留 pending, 按 30s→15min 退避重试, 最多重试到事件 6 小时。
                 retry[key] = int(now + notify_retry_delay(tries[key]))
-            if sent >= 3:
-                break
     if first:
         st["init"] = 1
-    if len(seen) > 3000:                       # 防止状态文件无限膨胀
+    if len(seen) > 3000:
         for k in sorted(seen, key=lambda x: seen.get(x) or 0)[:len(seen) - 2000]:
             seen.pop(k, None)
             tries.pop(k, None)
@@ -18839,7 +18907,7 @@ def notify_scan():
 
 
 def app_scan():
-    """独立扫描新事件写入 APP 队列; 不依赖飞书开关, 也不复用飞书 seen 状态。"""
+    """独立扫描镜像清单写入 APP 队列; 不依赖飞书开关, 也不复用飞书 seen 状态。"""
     conf = notify_conf()
     if not conf.get("app_enabled") or not str(conf.get("app_token") or "").strip():
         return 0
@@ -18859,24 +18927,16 @@ def app_scan():
     for cat in cats:
         if sent >= 3:
             break
-        base = os.path.join(ARCHIVE, cat)
-        if not os.path.isdir(base):
-            continue
-        for name in sorted(os.listdir(base)):
-            if not re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", name):
-                continue
+        for name in _index_event_names(cat):
+            if sent >= 3:
+                break
             key = cat + "/" + name
-            if key in seen:
+            if key in seen or _archive_event_pending(cat, name):
                 continue
-            if _archive_event_pending(cat, name):
+            srcs = _event_src_files(cat, name)
+            if not srcs:
                 continue
-            d = os.path.join(base, name)
-            newest = 0.0
-            try:
-                for f in os.listdir(d):
-                    newest = max(newest, os.path.getmtime(os.path.join(d, f)))
-            except OSError:
-                continue
+            newest = _event_newest_mtime(cat, name)
             if now - newest < delay:
                 continue
             ev_ts = _ev_ts(name)
@@ -18889,8 +18949,6 @@ def app_scan():
             if app_enqueue_event(cat, name, key=key):
                 seen[key] = int(now)
                 sent += 1
-            if sent >= 3:
-                break
     if first:
         st["init"] = 1
     if len(seen) > 3000:
@@ -19284,6 +19342,10 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
         return fp
     if cancel is not None and cancel.is_set():
         return fp
+    # 车机正在写 U 盘 / 缓存搬运期间, 后台补档一律不新开转码;
+    # 用户点播(user_wait=True)仍放行, 只走限速让路档 —— 车机写入永远第一优先。
+    if not user_wait and (car_active_for_background() or usb_sync_busy()):
+        return fp
     if slot:
         USER_TRANS[0] += 1
         try:
@@ -19461,8 +19523,9 @@ def playback_sweep_loop():
 
 
 def _quick_first_play(src):
-    """首播无任何缓存: 同步等最多 12s 建一个 360p 15s 短档(硬转通常 2-4s)顶上,
-    不再把 ~240MB 原片发给远程(必卡)。超时/失败才回退原画, 短档后台继续建, 下次秒开。"""
+    """首播无任何缓存: 同步等最多 12s 建一个 360p 10s 短档(硬转通常 2-4s)顶上,
+    不再把 ~240MB 原片发给远程(必卡)。超时/失败才回退原画; 超时必须取消后台作业,
+    否则用户已经看到原画了, 后台还在为一个没人要的短档抢转码槽。"""
     box = {}
 
     # 已有预缓冲档直接顶上, 不用等转码
@@ -19472,9 +19535,11 @@ def _quick_first_play(src):
             if pp:
                 return pp, "%s_p%d" % (q, sec)
 
+    cancel = threading.Event()
+
     def _mk():
         try:
-            box["p"] = get_variant(src, "360p", seconds=10, user_wait=True)
+            box["p"] = get_variant(src, "360p", seconds=10, user_wait=True, cancel=cancel)
         except Exception:
             pass
     t = threading.Thread(target=_mk, daemon=True)
@@ -19482,7 +19547,8 @@ def _quick_first_play(src):
     t.join(15)
     qp = box.get("p")
     if qp and qp != src and os.path.isfile(qp):
-        return qp, "360p_p15"
+        return qp, "360p_p10"
+    cancel.set()
     return src, "orig"
 
 
@@ -19493,6 +19559,8 @@ def spawn_variant(fp, qv, owner=None, seconds=0, wait_for=None, urgent=False, us
     if qv not in RES_SCALE or qv == "orig":
         return False
     if _variant_ready(fp, qv, seconds):
+        return False
+    if not urgent and (car_active_for_background() or usb_sync_busy()):
         return False
     key = (fp, qv, seconds)
     with _VARIANT_JOBS_LOCK:
@@ -19646,7 +19714,8 @@ def _consume_hot_queue():
             now = time.time()
             for line in f:
                 fp = line.strip()
-                if fp and os.path.isfile(fp):
+                # 新架构热点队列可能写 img:// 引用; 用 _src_exists 同时认缓存文件和镜像。
+                if fp and _src_exists(fp):
                     LIVE_HOT[fp] = now + 480
     except OSError:
         pass
@@ -19711,6 +19780,11 @@ def derived_cleanup():
                 continue
             try:
                 os.unlink(os.path.join(dirpath, fn))
+                # 派生预览旁还有 .src 伴生文件(记录源片), 只删 mp4 会留下一堆孤儿。
+                try:
+                    os.unlink(os.path.join(dirpath, fn + ".src"))
+                except OSError:
+                    pass
                 n += 1
             except OSError:
                 pass
@@ -19725,6 +19799,7 @@ def _preview_pick(qs=None, skip=None, phase="p30", cats=None, sec=None):
     phase 决定这一轮补哪一层产物:
       full - 补全长档(.360p), 不再按秒截断: 源片多少秒就解码多少秒。
     用户 2026-12-01 拍板: 预缓冲全部改成整片解码, 不再先铺 15/30 秒预览。"""
+    _consume_hot_queue()
     qs = prewarm_qs() if qs is None else qs
     if not qs:
         return None
@@ -20656,11 +20731,8 @@ def _stitch_worker(job_id, paths, out_path, total):
 
 def ov_thumb(cat, name):
     """总览卡片封面: 6 路各抽一帧拼成 3x2 一张图 (缓存 thumbs/ov_<cat>_<name>.jpg)"""
-    evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
-    if not evdir or not os.path.isdir(evdir):
-        return None
-    files = [f for f in os.listdir(evdir) if f.lower().endswith(".mp4")]
-    files = order_files(latest_group(files))[:6]
+    srcs = _event_src_files(cat, name)
+    files = order_files(latest_group(sorted(srcs)))[:6]
     if len(files) < 2:
         return None
     try:
@@ -20675,7 +20747,12 @@ def ov_thumb(cat, name):
     W, H = 320, 240
     cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y"]
     for f in files:
-        cmd += ["-ss", "2", "-i", os.path.join(evdir, f)]
+        src = srcs[f]
+        if str(src).startswith(IMG_URL):
+            src = _materialize(src) or ""
+            if not src:
+                return None
+        cmd += ["-ss", "2", "-i", src]
     fc = []
     for i in range(n):
         fc.append("[%d:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[v%d]"
@@ -20698,24 +20775,104 @@ def _job_component(s):
     return v[:80] or "job"
 
 
+_INDEX_EV_MAP = {"v": None, "map": {}}
+
+
+def _index_event_map():
+    """把 clips.json 一次性折成 {(分类,事件): {文件名: img://}}, 避免逐事件重扫全表。"""
+    idx = _clips_index()
+    if _INDEX_EV_MAP["v"] is idx:
+        return _INDEX_EV_MAP["map"]
+    mp = {}
+    for rel in idx:
+        p = str(rel).split("/")
+        if len(p) == 3 and p[2].lower().endswith(".mp4"):
+            iu = _img_url(p[0], p[1], p[2])
+            if iu:
+                mp.setdefault((p[0], p[1]), {})[p[2]] = iu
+    _INDEX_EV_MAP["v"] = idx
+    _INDEX_EV_MAP["map"] = mp
+    return mp
+
+
 def _event_src_files(cat, name):
     """事件片段来源表 {文件名: 源}: 缓存区有真实目录优先用真实文件;
     新架构原片不落缓存区, 否则从镜像清单取 img:// 只读引用。空 dict = 事件不存在。"""
     evdir = safe_archive_dir(os.path.join(ARCHIVE, cat, name))
     if evdir and os.path.isdir(evdir):
         try:
-            return {f: os.path.join(evdir, f) for f in os.listdir(evdir)
-                    if f.lower().endswith(".mp4")}
+            local = {f: os.path.join(evdir, f) for f in os.listdir(evdir)
+                     if f.lower().endswith(".mp4")}
+            if local:
+                return local
         except OSError:
             pass
-    out = {}
-    for rel in _clips_index():
-        p = str(rel).split("/")
-        if len(p) == 3 and p[0] == cat and p[1] == name and p[2].lower().endswith(".mp4"):
-            iu = _img_url(cat, name, p[2])
-            if iu:
-                out[p[2]] = iu
-    return out
+    return dict(_index_event_map().get((cat, name), {}))
+
+
+def _event_meta(cat, name):
+    """统一读事件元数据: 缓存区 event.json 优先, 新架构回源镜像 event.json。"""
+    ej = os.path.join(ARCHIVE, cat, name, "event.json")
+    try:
+        with open(ej, "r", encoding="utf-8", errors="ignore") as f:
+            v = json.load(f)
+            return v if isinstance(v, dict) else {}
+    except Exception:
+        pass
+    iu = _img_url(cat, name, "event.json")
+    if iu:
+        try:
+            raw = _img_src().read_all("%s/%s/event.json" % (cat, name), 65536)
+            if raw:
+                v = json.loads(raw.decode("utf-8", "ignore"))
+                return v if isinstance(v, dict) else {}
+        except Exception:
+            pass
+    return {}
+
+
+def _event_meta_from_src(src):
+    """从 img:// 或缓存区路径反推所属事件, 再读元数据。"""
+    rel = _src_rel(src)
+    parts = [x for x in rel.split("/") if x]
+    if len(parts) == 3:
+        return _event_meta(parts[0], parts[1])
+    return {}
+
+
+def _event_newest_mtime(cat, name):
+    """事件最新写入时间: 缓存区真实文件 mtime, 镜像源用 exFAT 目录项时间。
+    特斯拉写 exFAT 目录项用的是 UTC, 而 Python mktime 按本地时区解释, 会整体偏 8 小时;
+    用事件名时间与目录项差值识别这种偏移, 只在本车确实是 UTC 写盘时校正。"""
+    newest = 0.0
+    ev_ts = _ev_ts(name)
+    off = -time.timezone          # 东八区 = +28800 秒
+    for src in _event_src_files(cat, name).values():
+        try:
+            if str(src).startswith(IMG_URL):
+                st = _img_stat_memo(src)
+                if st:
+                    mt = float(st[1] or 0)
+                    if mt and ev_ts and off and abs((ev_ts - mt) - off) <= 3600:
+                        mt += off
+                    newest = max(newest, mt)
+            else:
+                newest = max(newest, os.path.getmtime(src))
+        except OSError:
+            pass
+    return newest
+
+
+def _index_event_names(cat):
+    """事件名: 镜像清单 + 缓存区真实目录(兼容旧归档/测试), 去重后按名倒序。"""
+    names = {ev for (c, ev) in _index_event_map().keys() if c == cat}
+    try:
+        for n in os.listdir(os.path.join(ARCHIVE, cat)):
+            if _event_src_files(cat, n):
+                names.add(n)
+    except OSError:
+        pass
+    return sorted(names, reverse=True)
 
 
 def start_stitch(cat, name, cams, push=False):
@@ -21010,6 +21167,8 @@ def _ffrun(cmd, timeout=900):
 def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
     n = len(paths)
     errfh = None
+    # 在把 img:// 换成临时物化路径之前先取事件元数据, 否则水印读不到时间/地点。
+    ev_meta = _event_meta_from_src(paths[0]) if paths else {}
     tmpdir = os.path.join(STITCH_DIR, "ex-" + job_id.replace("/", "_"))
     os.makedirs(tmpdir, exist_ok=True)
     # 镜像源先找缓存区派生副本: 目标档 <=720p 时 480p/360p 派生画质够用(导出单格本身很小),
@@ -21053,7 +21212,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
             with open(lst, "w", encoding="utf-8") as fh:
                 for p in paths:
                     fh.write("file '%s'\n" % p.replace("'", "'\\''"))
-            joined = os.path.join(tmpdir, "joined.mp4")
+            joined = os.path.join(tmpdir, "joined-%s.mp4" % time.strftime("%Y-%m-%d_%H-%M-%S"))
             code, _ = _ffrun([FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                               "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
                               "-movflags", "+faststart", joined], timeout=1800)
@@ -21202,14 +21361,7 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
         ass = ""
         if wm:
             try:
-                meta = {}
-                try:
-                    with open(os.path.join(os.path.dirname(paths[0]), "event.json"),
-                              encoding="utf-8", errors="ignore") as f:
-                        meta = json.load(f) or {}
-                except Exception:
-                    meta = {}
-                ass = _wm_ass(paths[0], 0, probe_duration(paths[0]) or 0, meta,
+                ass = _wm_ass(paths[0], 0, probe_duration(paths[0]) or 0, ev_meta,
                               size=(OW, OH)) or ""
             except Exception:
                 ass = ""
@@ -21770,11 +21922,21 @@ def parse_telemetry(fp, stride=3):
 
 def telemetry_cached(fp):
     os.makedirs(TEL_DIR, exist_ok=True)
-    try:
-        st = os.stat(fp)
-    except OSError:
-        return None
-    key = hashlib.md5(("%s|%d|%d" % (fp, st.st_mtime_ns, st.st_size)).encode()).hexdigest()
+    img = str(fp).startswith(IMG_URL)
+    if img:
+        st = _img_stat(fp)
+        if not st:
+            return None
+        stamp = (int(st[1]), int(st[0]))
+        parse_fp = _materialize(fp) or ""
+    else:
+        try:
+            st = os.stat(fp)
+        except OSError:
+            return None
+        stamp = (st.st_mtime_ns, st.st_size)
+        parse_fp = fp
+    key = hashlib.md5(("%s|%d|%d" % (fp, stamp[0], stamp[1])).encode()).hexdigest()
     cache = os.path.join(TEL_DIR, key + ".json")
     if os.path.isfile(cache):
         try:
@@ -21783,7 +21945,7 @@ def telemetry_cached(fp):
         except Exception:
             pass
     try:
-        result = parse_telemetry(fp)
+        result = parse_telemetry(parse_fp) if parse_fp else None
     except Exception:
         result = None
     if result:
@@ -22266,21 +22428,18 @@ def _event_offset(paths):
     车机文件名用本地时间、event.json 是 UTC; 先直接相减, 不在 [0,dur] 内再按 +8h 修正。
     算不准就返回 0 (从头播), 不会影响其它功能。"""
     try:
-        ev = os.path.dirname(paths[0])
-        ej = os.path.join(ev, "event.json")
-        if not os.path.isfile(ej):
-            return 0.0
-        with open(ej, encoding="utf-8") as f:
-            meta = json.load(f) or {}
+        meta = _event_meta_from_src(paths[0])
         ts = str(meta.get("timestamp") or "").strip()
         if len(ts) < 19:
             return 0.0
         et = datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")
-        base = os.path.basename(paths[0])
-        stem = base[:-4] if base.lower().endswith(".mp4") else base
+        base = os.path.basename(_src_rel(paths[0]))
+        if not base.lower().endswith(".mp4"):
+            return 0.0
+        stem = base[:-4]
         stem = stem.rsplit("-", 1)[0]          # 2026-11-30_22-14-26
         st = datetime.datetime.strptime(stem, "%Y-%m-%d_%H-%M-%S")
-        dur = probe_duration(paths[0]) or 0.0
+        dur = 60.0 if str(paths[0]).startswith(IMG_URL) else (probe_duration(paths[0]) or 0.0)
         for hours in (8, 0):
             off = (et + datetime.timedelta(hours=hours) - st).total_seconds()
             if 0 <= off <= max(dur, 1.0):
@@ -22455,37 +22614,27 @@ def _comp_preheat_loop():
     time.sleep(45)
     while True:
         try:
-            root = os.path.join(ARCHIVE, "SentryClips")
-            if os.path.isdir(root):
-                evs = []
-                for nm in os.listdir(root):
-                    p = os.path.join(root, nm)
-                    try:
-                        if os.path.isdir(p):
-                            evs.append((os.path.getmtime(p), p))
-                    except OSError:
-                        pass
-                evs.sort(reverse=True)
-                for _, p in evs[:5]:
-                    files = [f for f in os.listdir(p) if f.lower().endswith(".mp4")]
-                    files = latest_group(files)
-                    if len(files) < 2:
-                        continue
-                    paths = [os.path.join(p, f) for f in order_files(files)]
-                    q = os.environ.get("TSF_COMP_PREHEAT_Q") or LAST_Q["q"]
-                    if q not in ("360p", "480p", "720p"):
-                        q = "360p"
-                    cfile = _comp_cache_file(paths, q)
-                    if any(os.path.isfile(c) and os.path.getsize(c) > 1024
-                           for c in _comp_candidates(paths, q)):
-                        continue
-                    job = COMP_JOBS.get(cfile)
-                    if job and job.get("state") in ("queued", "running"):
-                        continue
-                    _comp_enqueue(paths, q, cfile,
-                                  "%s.%d.part" % (cfile, os.getpid()),
-                                  _event_offset(paths), prio=9, prefetch=True)
-                    break       # 一次只排一个; 队列自身串行, 不必一次塞满
+            names = _index_event_names("SentryClips")[:5]
+            for name in names:
+                srcs = _event_src_files("SentryClips", name)
+                files = latest_group(sorted(srcs))
+                if len(files) < 2:
+                    continue
+                paths = [srcs[f] for f in order_files(files)]
+                q = os.environ.get("TSF_COMP_PREHEAT_Q") or LAST_Q["q"]
+                if q not in ("360p", "480p", "720p"):
+                    q = "360p"
+                cfile = _comp_cache_file(paths, q)
+                if any(os.path.isfile(c) and os.path.getsize(c) > 1024
+                       for c in _comp_candidates(paths, q)):
+                    continue
+                job = COMP_JOBS.get(cfile)
+                if job and job.get("state") in ("queued", "running"):
+                    continue
+                _comp_enqueue(paths, q, cfile,
+                              "%s.%d.part" % (cfile, os.getpid()),
+                              _event_offset(paths), prio=9, prefetch=True)
+                break       # 一次只排一个; 队列自身串行, 不必一次塞满
         except Exception:
             pass
         time.sleep(60)
@@ -22680,11 +22829,14 @@ def _composite_dims(qv):
 
 def _comp_src(fp, qv):
     """合成输入源: 优先最小的完整档变体(360p → 480p → 原片)。
-    6 路 4K 同时硬解是最大瓶颈; 变体的单格尺寸已经 <= 画布, 用它不损失播放画质。"""
+    6 路 4K 同时硬解是最大瓶颈; 变体的单格尺寸已经 <= 画布, 用它不损失播放画质。
+    新架构原片在镜像里, 没有变体时必须先物化, 不能把 img:// 直接丢给 ffmpeg。"""
     for q in ("360p", "480p"):
         p = _variant_play(fp, q)
         if p:
             return p
+    if str(fp).startswith(IMG_URL):
+        return _materialize(fp) or ""
     return fp
 
 
@@ -22747,6 +22899,15 @@ def _img_url_parts(rel):
     return _img_url(parts[0], parts[1], parts[2])
 
 
+def _img_flat_rel(rel):
+    """索引里 RecentClips 是 "事件/文件" 分组, 镜像里实际平铺为 "文件"。
+    所有直接读 exFAT 的地方都要走这个归一化。"""
+    parts = [x for x in str(rel or "").replace("\\", "/").split("/") if x]
+    if len(parts) == 3 and parts[0] == "RecentClips":
+        return "RecentClips/" + parts[2]
+    return "/".join(parts)
+
+
 def _img_stat(url):
     s = _img_src()
     if not s or not str(url).startswith(IMG_URL):
@@ -22761,10 +22922,10 @@ def _img_stat(url):
     # 索引里的 RecentClips 带事件目录, 镜像里实际是平铺文件;
     # imgsrc.stat 对不存在的路径返回 None 而不是抛异常, 所以这里必须显式兜底,
     # 否则预缓冲会认为所有行车记录都不存在, 永远跳过它们。
-    parts = [x for x in rel.split("/") if x]
-    if len(parts) == 3 and parts[0] == "RecentClips":
+    flat = _img_flat_rel(rel)
+    if flat != rel:
         try:
-            return s.stat("RecentClips/" + parts[2])
+            return s.stat(flat)
         except Exception:
             pass
     return None
@@ -22943,7 +23104,7 @@ def _materialize(url):
             except OSError:
                 pass
         with open(tmp, "wb") as f:
-            for chunk in s.iter_range(rel, 0, st[0]):
+            for chunk in s.iter_range(_img_flat_rel(rel), 0, st[0]):
                 _img_throttle_mat(len(chunk))   # 物化走独立档, 车机写盘第一优先
                 f.write(chunk)
         if (os.path.getsize(tmp) != st[0] or not _mat_tail_ok(tmp)
@@ -23072,7 +23233,7 @@ def serve_img(self, url, inline=True, head_only=False):
         return
     sender = getattr(self, "close_connection", False)
     try:
-        for chunk in s.iter_range(rel, start, length):
+        for chunk in s.iter_range(_img_flat_rel(rel), start, length):
             try:
                 self.wfile.write(chunk)
             except (BrokenPipeError, ConnectionResetError):
@@ -23083,18 +23244,26 @@ def serve_img(self, url, inline=True, head_only=False):
 
 
 def _media_fp(p):
-    """只接受 /media/<分类>/<事件>/<文件>; 缓存区没有该文件时回源镜像(img://)。"""
-    if not p or not p.startswith("/media/"):
+    """把 /media/...、/archive/... 统一映射成真实源; 缓存区没有则回源镜像(img://)。"""
+    raw = urllib.parse.unquote(str(p or "")).split("?")[0]
+    if raw.startswith("img://"):
+        return raw
+    path = urllib.parse.urlsplit(raw).path if "://" in raw else raw
+    rel = ""
+    if path.startswith("/media/"):
+        rel = path[len("/media/"):]
+    elif path.startswith("/archive/"):
+        rel = path[len("/archive/"):]
+    else:
         return ""
-    rel = p[len("/media/"):].lstrip("/")
+    rel = rel.lstrip("/")
     root = os.path.realpath(ARCHIVE)
     fp = os.path.realpath(os.path.join(root, rel))
     if fp != root and not fp.startswith(root + os.sep):
         return ""
     if os.path.isfile(fp):
         return fp
-    iu = _img_url_parts(rel)
-    return iu
+    return _img_url_parts(rel)
 
 
 def _clip_epoch(fp):
@@ -23265,16 +23434,31 @@ class Handler(BaseHTTPRequestHandler):
             html = html.replace('<html lang="zh">', '<html lang="%s">' % lang)
         self._send(code, html.encode())
 
+    def _peer_ip(self):
+        try:
+            return (self.client_address[0] or "").split("%")[0].replace("::ffff:", "")
+        except Exception:
+            return ""
+
+    def _trusted_proxy(self):
+        """只有本机回环反代(frp/nginx 本机转发)才允许信任 X-Real-IP/X-Forwarded-For。
+        LAN/Tailscale 直连客户端可以伪造这些头, 不能拿来绕过登录失败限流。"""
+        try:
+            return ipaddress.ip_address(self._peer_ip()).is_loopback
+        except Exception:
+            return False
+
     def _client_ip(self):
-        """反代/Cloudflare 后面取真实来源 IP; 直连时用 socket 地址。"""
-        for k in ("CF-Connecting-IP", "X-Real-IP"):
-            v = (self.headers.get(k) or "").strip()
+        """反代/Cloudflare 后面取真实来源 IP; 直连时一律用 socket 地址。"""
+        if self._trusted_proxy():
+            for k in ("CF-Connecting-IP", "X-Real-IP"):
+                v = (self.headers.get(k) or "").strip()
+                if v:
+                    return v
+            v = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
             if v:
                 return v
-        v = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        if v:
-            return v
-        return self.client_address[0] if self.client_address else ""
+        return self._peer_ip()
 
     def _login_notify(self, method="网页登录"):
         login_notice_async(self._client_ip(), self.headers.get("User-Agent") or "", method)
@@ -23536,6 +23720,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self):
+        # 统一安全头: 防 MIME 嗅探/点击劫持; 页面依赖内联脚本, 不收紧 CSP 以免打断现有前端。
+        try:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "no-referrer")
+        except Exception:
+            pass
+        super().end_headers()
+
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
 
@@ -23607,7 +23801,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
         if path == "/dl":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            fp = safe_archive_path(q.get("path", [""])[0])
+            fp = _media_fp(q.get("path", [""])[0])
             if not fp:
                 hdr_only(404)
                 return
@@ -23625,6 +23819,14 @@ class Handler(BaseHTTPRequestHandler):
                             break
                 if not out:
                     out = fp
+            if str(out).startswith(IMG_URL):
+                st2 = _img_stat(out)
+                if not st2:
+                    hdr_only(404)
+                    return
+                hdr_only(200, [("Content-Type", "video/mp4"), ("Content-Length", str(st2[0])),
+                               ("Accept-Ranges", "bytes")])
+                return
             serve_file(self, out, head_only=True)
             return
         m = re.match(r"^/media/([\w-]+)/([\w\-. ]+)/([\w\-. ]+)$", path)
@@ -24281,8 +24483,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/telemetry":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             p = q.get("path", [""])[0]
-            fp = safe_archive_dir(p) if p else None
-            if not fp or not os.path.isfile(fp):
+            fp = _media_fp(p) if p else ""
+            if not fp or not _src_exists(fp):
                 self._json({"ok": False, "reason": "bad-path"}, 404)
                 return
             tel = telemetry_cached(fp)
@@ -24477,20 +24679,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         elif path == "/api/net_kind":
             # 服务端自己判断访问来源: 局域网 / Tailscale / 公网, 前端据此选默认画质
-            ip = ""
-            try:
-                ip = (self.client_address[0] or "").split("%")[0]
-                if ip.startswith("::ffff:"):
-                    ip = ip[7:]
-            except Exception:
-                ip = ""
-            # 经过 frp/反代/端口映射时, 真实客户端 IP 在代理头里
-            rip = (self.headers.get("X-Real-IP", "") or "").strip()
-            xff = (self.headers.get("X-Forwarded-For", "") or "").split(",")[0].strip()
-            if rip:
-                ip = rip.split("%")[0]
-            elif xff:
-                ip = xff.split("%")[0]
+            # 只在本机回环反代后面才信代理头; 直连客户端伪造 XFF 会被忽略。
+            ip = self._client_ip().split("%")[0]
             kind = "public"
             try:
                 import ipaddress
@@ -24520,12 +24710,8 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             u = qs.get("u", [""])[0]
             qv = qs.get("q", [""])[0]
-            fp = ""
-            m = re.match(r"^/media/([\w-]+)/([\w\-. ]+)/([\w\-. ]+)$",
-                         urllib.parse.unquote(urllib.parse.urlsplit(u).path))
-            if m:
-                fp = os.path.normpath(os.path.join(ARCHIVE, m.group(1), m.group(2), m.group(3)))
-            ok = bool(fp) and fp.startswith(ARCHIVE) and os.path.isfile(fp)
+            fp = _media_fp(u) if u else ""
+            ok = bool(fp) and _src_exists(fp)
             if ok and qv in RES_SCALE:
                 pv = 0
                 full = _variant_play(fp, qv)
@@ -24699,24 +24885,18 @@ class Handler(BaseHTTPRequestHandler):
             serve_file(self, fp)
         elif path == "/dl":
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            fp = safe_archive_path(q.get("path", [""])[0])
-            if not fp:
-                raw = urllib.parse.unquote(q.get("path", [""])[0] or "").split("?")[0]
-                if raw.startswith("/archive/"):
-                    raw = raw[len("/archive/"):]
-                parts = [x for x in raw.strip("/").split("/") if x]
-                if len(parts) == 3:
-                    fp = _img_url(parts[0], parts[1], parts[2])
+            # 前端下载传的是 /media/...; 旧逻辑只认 /archive/..., 导致新架构镜像下载全 404。
+            fp = _media_fp(q.get("path", [""])[0])
             if not fp:
                 self._send(404, b"not found")
                 return
-            if str(fp).startswith(IMG_URL):
-                serve_img(self, fp, inline=False)
-                return
             out = fp
             qv = q.get("q", [""])[0]
-            if qv in RES_SCALE:  # 下载也支持清晰度: 转码缓存副本, 失败回退原文件
+            if qv in RES_SCALE:  # 下载也支持清晰度: 转码缓存副本, 失败回退原文件/镜像
                 out = get_variant(fp, qv)
+            if str(out).startswith(IMG_URL):
+                serve_img(self, out, inline=False)
+                return
             serve_file(self, out)
         elif path.startswith("/api/export/"):
             m2 = re.match(r"^/api/export/([\w-]+)/([\w\-. ]+)/?$", path)
@@ -24824,6 +25004,24 @@ class Handler(BaseHTTPRequestHandler):
                                 continue
                             hit = _variant_play(src0, qv0, sec)
                             if hit:
+                                break
+                    if not hit:
+                        # 目标档没转好时, 和本地分支一样先找已缓存的低档顶上, 不要直接等 20 秒。
+                        alt = (("720p", "480p", "360p") if qv0 == "1080p" else (
+                              ("480p", "360p") if qv0 == "720p" else (("360p",) if qv0 == "480p" else ())))
+                        for fq in alt:
+                            for sec in ([wp0] if wp0 else []) + [preview_seconds(), 15, 10]:
+                                if not sec:
+                                    continue
+                                pp = _variant_play(src0, fq, sec)
+                                if pp:
+                                    hit = pp
+                                    break
+                            if hit:
+                                break
+                            pp = _variant_play(src0, fq)
+                            if pp:
+                                hit = pp
                                 break
                     if not hit:
                         # 镜像源还没有任何派生: 先转一份预览档(约 3~5 秒),
@@ -25316,21 +25514,15 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(p, str):
                         skipped += 1
                         continue
-                    # 前端发来的是媒体 URL /media/{cat}/{name}/{file}, 归一映射回缓存路径
-                    fp = urllib.parse.unquote(p).split("?")[0]
-                    if fp.startswith("/media/"):
-                        fp = fp[len("/media"):]          # -> /SentryClips/...
-                    fp = os.path.normpath(fp)
-                    if not fp.startswith(ARCHIVE + os.sep):
-                        fp = os.path.normpath(os.path.join(ARCHIVE, fp.lstrip("/")))
-                    if not fp.startswith(ARCHIVE + os.sep) or not fp.endswith(".mp4") \
-                            or not os.path.isfile(fp):
+                    # 前端发来的是 /media/{cat}/{name}/{file}; 统一映射, 镜像源也能预热。
+                    fp = _media_fp(p)
+                    if not fp or not str(fp).endswith(".mp4") or not _src_exists(fp):
                         skipped += 1
                         continue
                     # 预转白名单: 哨兵/手动保存默认允许; 带播放会话 sid 的行车记录也允许。
                     # 行车记录滚动淘汰, 所以只在用户真点开六路(有 sid)时给当前这几段预热,
                     # 不后台扫全目录; 否则缓存很快作废、设备持续满载。
-                    rel = os.path.relpath(fp, ARCHIVE).replace(os.sep, "/")
+                    rel = _src_rel(fp)
                     if not rel.startswith(("SentryClips/", "SavedClips/")) and not sid:
                         skipped += 1
                         continue
@@ -25371,11 +25563,8 @@ class Handler(BaseHTTPRequestHandler):
             paths = body.get("paths") if isinstance(body.get("paths"), list) else []
             n = 0
             for p in paths[:8]:
-                m = re.match(r"^/media/([\w-]+)/([\w\-. ]+)/([\w\-. ]+)$", str(p))
-                if not m:
-                    continue
-                fp = os.path.normpath(os.path.join(ARCHIVE, m.group(1), m.group(2), m.group(3)))
-                if not fp.startswith(ARCHIVE) or not os.path.isfile(fp):
+                fp = _media_fp(p)
+                if not fp or not _src_exists(fp):
                     continue
                 if spawn_variant(fp, q, owner=sid or None, seconds=sec, urgent=True):
                     n += 1
@@ -26162,6 +26351,10 @@ if __name__ == "__main__":
     if "--ota-check" in sys.argv:
         print("ok %s" % APP_VERSION)
         sys.exit(0)
+    # 外壳电源键短按: 由 powerkey.py 拉起一次独立进程, 推完即退, 不抢服务端口
+    if "--push-latest" in sys.argv:
+        ensure_dirs()
+        sys.exit(push_latest_once(thumb_only=("--thumb" in sys.argv)))
     if AUTH_CONF_ERR:
         print("FATAL: %s" % AUTH_CONF_ERR)
         print("为避免无认证暴露, 服务不启动。修复 %s 后重启 (或重跑 install.sh 重新生成密码)。" % AUTH_FILE)

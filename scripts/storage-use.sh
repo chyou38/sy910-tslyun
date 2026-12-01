@@ -31,7 +31,7 @@ cleanup() {
     if [ "$rc" -ne 0 ]; then
         rollback_moves
         systemctl daemon-reload 2>/dev/null || true
-        systemctl --no-block restart tesla-gadget.service tesla-live.service 2>/dev/null || true
+        systemctl --no-block restart sentry-viewer.service tesla-gadget.service tesla-live.service 2>/dev/null || true
     fi
     exit "$rc"
 }
@@ -64,7 +64,11 @@ tsf_state_snapshot "$TSF_STATE_DIR" fstab conf cron || { echo "无法创建回�
 MOVED_FILE=$(mktemp "${TMPDIR:-/tmp}/tsf-moved.XXXXXX")
 
 [ -f /etc/cron.d/tesla-sentry ] && mv /etc/cron.d/tesla-sentry /etc/cron.d/tesla-sentry.disabled
-systemctl stop tesla-gadget.service tesla-live.service || true
+# 迁移期间停止网页服务并持 U 盘锁: 否则 viewer 还在读旧路径, 卸载会得到半写文件。
+exec 9>"${TSF_USB_LOCK:-/tmp/tsf-usb.lock}" 2>/dev/null || true
+flock -n 9 || { echo "U盘正在被其他任务使用, 已中止切换" >&2; exit 1; }
+systemctl stop sentry-viewer.service tesla-gadget.service tesla-live.service || true
+sync
 # 取消上一块盘遗留的挂载等待, 允许无盘/换盘后继续操作。
 systemctl stop mnt-tsf-storage.mount 2>/dev/null || true
 
@@ -105,8 +109,11 @@ mkdir -p "$NEW/tsf-data/cache/clips" "$NEW/tsf-data/cache/index" "$NEW/tsf-data/
          "$NEW/tsf-data/cache/archive/boombox-queue" "$NEW/tsf-data/cache/archive/boombox-done" \
          "$NEW/tsf-data/cache/archive/files"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
-grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|; s|^TSF_LIB=.*|TSF_LIB=$DATA/exports|" "$CONF"
+for kv in "TSF_IMG=$DATA/teslacam.img" "TSF_ARCHIVE=$DATA/cache/archive" "TSF_CACHE=$DATA/cache" "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" "TSF_LIB=$DATA/exports"; do
+    key=${kv%%=*}
+    grep -q "^$key=" "$CONF" || echo "$kv" >> "$CONF"
+done
 
 umount "$NEW"
 umount "$MNT" 2>/dev/null || true
@@ -119,7 +126,7 @@ systemctl daemon-reload
 mkdir -p "$MNT"
 mount "$DEV" "$MNT"
 
-systemctl restart tesla-gadget.service tesla-live.service
+systemctl restart sentry-viewer.service tesla-gadget.service tesla-live.service
 # 成功: 丢弃快照与搬运记录, 新位置成为基线。
 tsf_state_commit "$TSF_STATE_DIR"
 [ -n "$MOVED_FILE" ] && rm -f "$MOVED_FILE" 2>/dev/null || true

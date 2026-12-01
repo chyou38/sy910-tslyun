@@ -2,6 +2,7 @@
 """配网 AP 的欢迎页: 手机连上 SY910-Setup 后访问 http://192.168.4.1 就会被带到后台。
 用法: ap-portal.py 192.168.4.1
 """
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -64,4 +65,10 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 80), H).serve_forever()
+    # 80 端口可能已被 sentry-viewer 占用; 抢不到就安静退出, 面板本身仍可在 80 访问,
+    # 不要让配网 AP 因为门户进程崩溃而反复重启。
+    port = int(os.environ.get("TSF_AP_PORTAL_PORT", "80") or 80)
+    try:
+        ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
+    except OSError as ex:
+        print("ap-portal disabled: port %d unavailable (%s)" % (port, ex), flush=True)

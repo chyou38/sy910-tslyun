@@ -230,7 +230,7 @@ TSF_USB_LOCK=/tmp/tsf-usb.lock
 # ---- 转码 / 作品库 ----
 # 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 3 并发是单硬编实例的平衡点
 TSF_VPU_TRANSCODE_ON=1
-TSF_TR_CODES=2
+TSF_TR_CODES=3
 # 作品库(网页「我的作品」): 合成/导出成品落这里; 保留天数在网页里改(1~180 天, 默认 7)
 TSF_LIB=$LIB_DIR
 LIB_TTL_DAYS_DEFAULT=7
@@ -470,4 +470,4 @@ fi
 echo
 echo "  下一步: $NEXT_TEXT"
 echo "  状态检查: sh $TSF_DIR/tesla-gadget.sh status"
-echo "  归档日志: $TSF_DIR/tesla-sync.log"
+echo "  归档日志: $TSF_DIR/tesla-live.log"

@@ -21,8 +21,9 @@ PY
 }
 
 iface_pick() {
+    tries=${1:-12}
     n=0
-    while [ $n -lt 12 ]; do
+    while [ $n -lt "$tries" ]; do
         for i in /sys/class/net/wlx*; do
             [ -e "$i" ] && { basename "$i"; return 0; }
         done
@@ -132,7 +133,6 @@ ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]" ;;
 ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]" ;;
         g20)   HW=g; CH=6
                EXTRA="ieee80211n=1
-ieee80211ax=1
 ht_capab=[SHORT-GI-20]" ;;
         *)     HW=a; CH=149
                EXTRA="ieee80211n=1" ;;
@@ -243,14 +243,20 @@ start() {
     cat > "$RUN/dnsmasq.conf" <<EOF
 interface=$IF
 bind-interfaces
-port=0
+# 热点客户端也要 DNS: port=0 会让 dnsmasq 完全不做 DNS, 手机连上后域名全解析失败。
+port=53
+no-resolv
+server=223.5.5.5
+server=114.114.114.114
 dhcp-range=192.168.50.10,192.168.50.100,255.255.255.0,12h
 dhcp-option=3,$AP_IP
+dhcp-option=6,$AP_IP
 EOF
     dnsmasq --conf-file="$RUN/dnsmasq.conf" --pid-file="$RUN/dnsmasq.pid" \
         || { log "ERROR: dnsmasq 启动失败"; stop; exit 1; }
 
     if [ "$NAT" != "False" ] && [ "$NAT" != "0" ]; then nat_on; fi
+    printf '%s\n' "$IF" > "$RUN/iface" 2>/dev/null || true
     log "started iface=$IF ssid=$SSID band=$BAND ip=$AP_IP"
     return 0
 }
@@ -269,9 +275,10 @@ stop() {
     fi
     [ -f "$RUN/dnsmasq.pid" ] && kill "$(cat "$RUN/dnsmasq.pid")" 2>/dev/null
     sleep 1
-    IF=$(iface_pick) || IF=""
+    # 网卡已拔出时 iface_pick 会返回空; 仍要按上次记录的接口名拆 NAT, 不能留 MASQUERADE。
+    IF=$(iface_pick 1) || IF=$(cat "$RUN/iface" 2>/dev/null) || IF=""
+    nat_off
     if [ -n "$IF" ]; then
-        nat_off
         ip addr flush dev "$IF" 2>/dev/null
         ip link set "$IF" down 2>/dev/null
         iw dev "$IF" set type managed 2>/dev/null
@@ -282,7 +289,7 @@ stop() {
 }
 
 status() {
-    IF=$(iface_pick) || IF="none"
+    IF=$(iface_pick 1) || IF="none"
     HP="stopped"; DP="stopped"
     [ -f "$RUN/hostapd.pid" ] && kill -0 "$(cat "$RUN/hostapd.pid")" 2>/dev/null && HP="running"
     [ -f "$RUN/dnsmasq.pid" ] && kill -0 "$(cat "$RUN/dnsmasq.pid")" 2>/dev/null && DP="running"

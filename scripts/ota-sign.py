@@ -36,6 +36,8 @@ SIDECARS = [
     "scripts/ap-portal.py",
     "scripts/powerkey.py",
     "scripts/tsf-config.py",
+    "scripts/storage-init.sh",
+    "scripts/storage-use.sh",
     "tsf-vpu-transcode.sh",
     "imgsrc.py",
 ]

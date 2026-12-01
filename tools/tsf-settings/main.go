@@ -111,17 +111,20 @@ func randomToken(n int) string {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			xff = xff[:i]
-		}
-		return strings.TrimSpace(xff)
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
+	if err != nil {
+		host = r.RemoteAddr
 	}
-	return r.RemoteAddr
+	// 只有本机回环反代才能信 X-Forwarded-For; LAN 直连客户端不能伪造头绕过登录限流。
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if i := strings.IndexByte(xff, ','); i >= 0 {
+				xff = xff[:i]
+			}
+			return strings.TrimSpace(xff)
+		}
+	}
+	return host
 }
 
 func jsonReply(w http.ResponseWriter, code int, obj interface{}) {
@@ -350,7 +353,8 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024*1024)
-	if err := r.ParseMultipartForm(64 * 1024 * 1024); err != nil {
+	// 只留 1MB 内存, 其余由 net/http 落到临时文件; 64MB 全缓冲会把盒子内存顶满。
+	if err := r.ParseMultipartForm(1 * 1024 * 1024); err != nil {
 		jsonReply(w, 413, map[string]interface{}{"ok": false, "msg": "文件超过 64MB 上限"})
 		return
 	}
@@ -370,25 +374,52 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 	if rawExtra != "" {
 		_ = json.Unmarshal([]byte(rawExtra), &extra)
 	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	for k, v := range extra {
-		if len(k) > 64 || strings.ContainsAny(k, "\r\n") {
-			continue
-		}
-		_ = mw.WriteField(k, v)
-	}
-	fw, err := mw.CreateFormFile("file", hdr.Filename)
+	// 先落临时文件, 再用 io.Pipe 流式重打包转发: 不在内存里再放一份 64MB。
+	tmp, err := os.CreateTemp("", "tsf-up-*")
 	if err != nil {
-		jsonReply(w, 500, map[string]interface{}{"ok": false, "msg": "构造上传请求失败"})
+		jsonReply(w, 500, map[string]interface{}{"ok": false, "msg": "创建上传临时文件失败"})
 		return
 	}
-	if _, err := io.Copy(fw, io.LimitReader(file, 64*1024*1024)); err != nil {
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, io.LimitReader(file, 64*1024*1024)); err != nil {
+		tmp.Close()
 		jsonReply(w, 500, map[string]interface{}{"ok": false, "msg": "读取上传文件失败"})
 		return
 	}
-	_ = mw.Close()
-	req, err := http.NewRequest(http.MethodPost, s.upstream+target, &buf)
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		tmp.Close()
+		jsonReply(w, 500, map[string]interface{}{"ok": false, "msg": "读取上传临时文件失败"})
+		return
+	}
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer tmp.Close()
+		var werr error
+		for k, v := range extra {
+			if len(k) > 64 || strings.ContainsAny(k, "\r\n") {
+				continue
+			}
+			if werr = mw.WriteField(k, v); werr != nil {
+				break
+			}
+		}
+		if werr == nil {
+			var fw io.Writer
+			if fw, werr = mw.CreateFormFile("file", hdr.Filename); werr == nil {
+				if _, werr = io.Copy(fw, io.LimitReader(tmp, 64*1024*1024)); werr == nil {
+					werr = mw.Close()
+				}
+			}
+		}
+		if werr != nil {
+			_ = pw.CloseWithError(werr)
+		} else {
+			_ = pw.Close()
+		}
+	}()
+	req, err := http.NewRequest(http.MethodPost, s.upstream+target, pr)
 	if err != nil {
 		jsonReply(w, 400, map[string]interface{}{"ok": false, "msg": "非法路径"})
 		return

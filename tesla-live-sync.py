@@ -350,6 +350,16 @@ def write_clips_index(keys, cats=None):
                 if (isinstance(k, str) and k.lower().endswith(".mp4")
                         and k.split("/")[0] not in scanned):
                     merged.add(k)
+        old_clips = set()
+        try:
+            with open(CLIPS_IDX, encoding="utf-8") as f:
+                old_clips = set((json.load(f) or {}).get("clips") or [])
+        except Exception:
+            old_clips = set()
+        if merged == old_clips:
+            return True          # 没有新片段就不要每 5 秒重写索引
+        for k in sorted(merged - old_clips)[:50]:
+            _mark_hot("img://" + k)
         tmp = CLIPS_IDX + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"ts": time.time(), "clips": sorted(merged)}, f)
@@ -540,6 +550,12 @@ def save_state(st):
     每轮都从旧状态重扫重抄。现在写失败记一条日志(限频), 便于定位。"""
     global _STATE_FAIL_TS
     try:
+        try:
+            with open(STATE, encoding="utf-8") as f:
+                if json.load(f) == st:
+                    return True          # 没有进度变化就不重写状态
+        except Exception:
+            pass
         with open(STATE + ".tmp", "w") as f:
             json.dump(st, f)
         os.replace(STATE + ".tmp", STATE)
@@ -775,6 +791,7 @@ def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None,
         progress(done, total, done_bytes, total_bytes, True)
     for (key, e, dest, sig) in ready:
         # 缓存区不再保存任何原片: 这里只登记「可转码」状态, 派生产物由网页侧按勾选档位生成
+        copied += 1
         done += 1
         done_bytes += e.size
         cmp_cache[key] = sig
@@ -1137,6 +1154,22 @@ def car_idle_seconds():
     return max(0.0, time.time() - float(_CAR_WRITE["changed"]))
 
 
+def sync_allowed():
+    """常规归档闸门(兼容旧测试/调用): 只有确认停车、镜像静默满 3 分钟、且
+    RecentClips 没有正在写时才允许搬历史。哨兵优先通道走 sentry_sync_allowed(),
+    不受这里 3 分钟静默限制。"""
+    st = _write_cat_state()
+    if st is None:
+        return False
+    if car_idle_seconds() < SENTRY_IDLE_MIN * 60:
+        return False
+    if st.get("driving") is not False:
+        return False
+    if st.get("recent"):
+        return False
+    return True
+
+
 def sentry_sync_allowed():
     """停车哨兵优先通道: 只认 SEI 探针明确判定的 driving=false。
     只给 SentryClips 最新事件用; SavedClips/RecentClips 走常规缓存。
@@ -1176,6 +1209,9 @@ def write_sched(last, running, copied=0, msg="", progress=None):
             for k in ("done", "total", "pct", "done_bytes", "total_bytes"):
                 if k in old:
                     rec[k] = old[k]
+        # 除心跳 ts 外完全相同: 没有新进度就不重写, 避免每 5 秒一次 eMMC 写。
+        if all(rec.get(k) == old.get(k) for k in rec if k != "ts"):
+            return
         tmp = ARCHIVE_SCHED_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(rec, f)
@@ -1352,7 +1388,7 @@ def main():
                 log("镜像不可读: %s" % ex)
                 continue
             write_sched(last_run, True, msg="缓存中")
-            n, b = do_sync(exfat, state, cats=("RecentClips", "SavedClips"), progress=on_progress)
+            n, b = do_sync(exfat, state, cats=("SentryClips", "RecentClips", "SavedClips"), progress=on_progress)
             last_run = time.time()
             if trig:
                 try:

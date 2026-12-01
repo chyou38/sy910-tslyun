@@ -138,7 +138,7 @@ _hp_try() {
     ip addr add "$IP/$PFX" dev "$IFACE" 2>/dev/null
   fi
   # 光有进程不算成功: 接口上必须真挂着 ssid
-  iw dev "$IFACE" info 2>/dev/null | grep -q "ssid $SSID" || return 1
+  iw dev "$IFACE" info 2>/dev/null | grep -qF "ssid $SSID" || return 1
   return 0
 }
 
@@ -184,11 +184,12 @@ ap_up() {
   # "Registration to specific type not supported / Could not set channel", AP 起不来
   iw dev "$IFACE" set type __ap 2>/dev/null
 
+  if [ "$CH" -gt 14 ] 2>/dev/null; then HWMODE=a; else HWMODE=g; fi
   cat >"$HPC" <<EOF
 interface=$IFACE
 driver=nl80211
 ssid=$SSID
-hw_mode=g
+hw_mode=$HWMODE
 channel=$CH
 wpa=2
 wpa_passphrase=$PSK
@@ -521,7 +522,7 @@ boot_check() {
         if ! pgrep -x hostapd >/dev/null; then
           log "AP 进程已不在 -> 自动拆 AP, 回 STA 重连"
           ap_down
-        elif ! iw dev "$IFACE" info 2>/dev/null | grep -q "ssid $SSID"; then
+        elif ! iw dev "$IFACE" info 2>/dev/null | grep -qF "ssid $SSID"; then
           log "AP 没在广播 SSID -> 自动拆 AP, 回 STA 重连"
           ap_down
         fi
