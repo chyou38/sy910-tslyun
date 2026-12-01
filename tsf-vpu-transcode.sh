@@ -87,8 +87,12 @@ set -e
 
 if [ "$LIMIT" -gt 0 ]; then
     OUT_DUR=$("$FFPROBE" -v error -show_entries format=duration -of default=nw=1:nk=1 "$DST" 2>/dev/null || echo 0)
-    awk -v d="$OUT_DUR" -v n="$LIMIT" 'BEGIN { exit !(d >= n - 0.6) }' || {
-        echo "预缓冲时长不足: ${OUT_DUR}s < ${LIMIT}s" >&2; exit 5; }
+    # 源片段本身就短于 LIMIT(车机偶尔出十几秒的短片段)时, 按源实际时长验收,
+    # 否则这类片段永远转不出来、预缓冲进度被它们卡住。
+    SRC_DUR=$("$FFPROBE" -v error -show_entries format=duration -of default=nw=1:nk=1 "$SRC" 2>/dev/null || echo 0)
+    EFF=$(awk -v n="$LIMIT" -v s="$SRC_DUR" 'BEGIN { l=n; if (s > 0 && s < n) l=s; printf "%.3f", l }')
+    awk -v d="$OUT_DUR" -v n="$EFF" 'BEGIN { exit !(d >= n - 0.6) }' || {
+        echo "预缓冲时长不足: ${OUT_DUR}s < ${EFF}s" >&2; exit 5; }
 fi
 
 echo "hw: ${PW}x${PH}@${FPS} ${BITRATE}kbps $(du -h "$DST" | cut -f1)"

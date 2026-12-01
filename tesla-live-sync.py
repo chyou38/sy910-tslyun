@@ -5,7 +5,7 @@
 ----
 虚拟U盘由 gadget 独占导出给车机, Linux 侧无法同时 mount (exFAT 非日志, 双挂载会互毁)。
 但内核导出时 backing 文件本身仍可被只读打开 —— 本程序直接按 exFAT 规范解析
-镜像的引导扇区 / FAT / 目录项, 沿簇链把车机写好的片段拷到归档区。
+镜像的引导扇区 / FAT / 目录项, 沿簇链扫描车机写好的片段, 只登记到缓存区索引(不落原片)。
 
 车机完全无感知: 全程 os.pread 只读, 不 mount、不写镜像。
 
@@ -20,7 +20,7 @@ exFAT 目录项里 DataLength 在文件关闭时才落最终值, 因此必须:
 ----
   tesla-live-sync.py --dump            打印镜像内 TeslaCam 目录树 (调试)
   tesla-live-sync.py --once            扫一轮就退出
-  tesla-live-sync.py                   定时归档 (默认 10 分钟, 网页可自定义; SY910 行车/写入中照常归档)
+  tesla-live-sync.py                   定时登记片段 (默认 10 分钟, 网页可自定义; SY910 行车/写入中照常登记)
 """
 import argparse
 import datetime
@@ -58,29 +58,35 @@ MNT = os.environ.get("TSF_MNT", "/tmp/teslamnt")
 LOG = os.environ.get("TSF_LIVE_LOG", "/root/tesla-live.log")
 STATE = os.environ.get("TSF_LIVE_STATE", "/root/.tesla-live-state.json")
 INTERVAL = int(os.environ.get("TSF_LIVE_INTERVAL", "15"))
+# 缓存区只登记不搬原片后, 索引登记改为实时轻扫(默认 5 秒一轮, 只读目录元数据);
+# 网页自定义的「缓存间隔」不再限制登记频率, 仅作为兜底上限。
+REGISTER_SEC = max(2, int(os.environ.get("TSF_REGISTER_SEC", "5")))
 CAR_WRITE_HOLD = float(os.environ.get("TSF_LIVE_CAR_HOLD", "30"))
 SENTRY_IDLE_MIN = float(os.environ.get("TSF_SENTRY_IDLE_MIN", "3"))
 SEI_PROBE_SEC = float(os.environ.get("TSF_SEI_PROBE_SEC", "60"))       # 车机写入期间极小 SEI 探针间隔
 SEI_PROBE_BYTES = int(os.environ.get("TSF_SEI_PROBE_BYTES", str(512 * 1024)))  # 只读最新前视片段头部 512KB
 SEI_MIN_BYTES = int(os.environ.get("TSF_SEI_MIN_BYTES", str(512 * 1024)))      # 不足这个大小先不判定, 保护优先
-SENTRY_AUTO_SEC = float(os.environ.get("TSF_SENTRY_AUTO_SEC", "60"))       # 停车哨兵写入期间, 自动归档最新哨兵事件的检查间隔
-# 归档调度 (2026-11-26): 不再实时搬运, 默认每 10 分钟归档一次, 间隔在网页
-# 「个性化 → 虚拟硬盘 → 归档区」自定义; 「立即归档」写触发文件马上执行 (SY910 行车/写入中照常归档)。
+SENTRY_AUTO_SEC = float(os.environ.get("TSF_SENTRY_AUTO_SEC", "60"))       # 停车哨兵写入期间, 自动缓存最新哨兵事件的检查间隔
+# 缓存调度 (2026-11-26): 不再实时搬运, 默认每 10 分钟缓存一次, 间隔在网页
+# 「个性化 → 虚拟硬盘 → 缓存区」自定义; 「立即缓存」写触发文件马上执行 (SY910 行车/写入中照常登记)。
 TSF_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
 SETTINGS_FILE = os.environ.get("TSF_SETTINGS", os.path.join(TSF_DIR, "settings.json"))
 ARCHIVE_SCHED_FILE = os.path.join(TSF_DIR, "archive-sched.json")
 ARCHIVE_NOW_FLAG = os.path.join(TSF_DIR, "archive-now.flag")
 # 最近一轮目录探测结果: 哪个分类在写 (供页面区分"行车中"与"哨兵写入")
 WRITE_CAT_FILE = os.path.join(TSF_DIR, "write-cat.json")
+# 缓存区索引: 缓存区不存原片, 只登记「镜像里已写完的片段」清单, 网页侧据此生成派生
+CACHE_ROOT = os.path.dirname(ARCHIVE)
+INDEX_DIR = os.path.join(CACHE_ROOT, "index")
+CLIPS_IDX = os.path.join(INDEX_DIR, "clips.json")
 # 网页点「连接车机U盘」前写入本文件, 要求 SEI 探针立即复检一次 (不等 60 秒周期)
 SEI_REQ_FILE = os.path.join(TSF_DIR, "sei-probe.req")
 
-# 与网页 U盘管理 / 定时归档 / U盘自愈共用的跨进程锁 (那边持排他, 这里持共享)
+# 与网页 U盘管理 / 定时缓存 / U盘自愈共用的跨进程锁 (那边持排他, 这里持共享)
 USB_LOCK = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
-# 归档滚动窗口(分钟), 与 sentry-viewer.py 的 TSF_RECENT_ROLL_MIN 保持一致;
-# 窗口外的 RecentClips 根本不再抄进归档 —— 否则清掉的片段会被当成"新片段"重抄一遍,
-# 形成 删除→重抄 的死循环, 既拖慢新片段落地又白写 eMMC
-ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "60"))
+# 留存跟随镜像: 索引登记镜像里全部片段, 不再按窗口跳过(车机自己滚动覆盖)。
+# 仅 TSF_RECENT_ROLL_MIN 环境变量可恢复旧窗口行为。
+ROLL_MIN = int(os.environ.get("TSF_RECENT_ROLL_MIN", "0"))
 CATS = ("SentryClips", "SavedClips", "RecentClips")
 TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-")
 DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
@@ -100,7 +106,7 @@ def log(msg):
 
 
 def usb_shared_lock():
-    """拿共享锁; 别人(网页挂载/归档/自愈)持排他锁时返回 None, 本轮直接跳过"""
+    """拿共享锁; 别人(网页挂载/缓存/自愈)持排他锁时返回 None, 本轮直接跳过"""
     fd = None
     try:
         fd = os.open(USB_LOCK, os.O_CREAT | os.O_RDWR, 0o644)
@@ -321,6 +327,35 @@ class ExFat:
             pass
 
 
+def write_clips_index(keys, cats=None):
+    """把「镜像里已写完的片段」相对路径清单落盘(原子写)。
+    网页侧读它挑片转码、并按它删掉镜像里已经滚掉的派生副本。
+    分类扫描(cats)时只替换本轮扫过的分类, 其余分类保留旧条目:
+    否则哨兵优先通道扫不到 SentryClips 就会把整份清单清空, 网页列表闪烁。"""
+    try:
+        os.makedirs(INDEX_DIR, exist_ok=True)
+        merged = set(keys)
+        if cats:
+            old = []
+            try:
+                with open(CLIPS_IDX, encoding="utf-8") as f:
+                    old = json.load(f).get("clips") or []
+            except Exception:
+                old = []
+            scanned = set(cats)
+            for k in old:
+                if isinstance(k, str) and k.split("/")[0] not in scanned:
+                    merged.add(k)
+        tmp = CLIPS_IDX + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "clips": sorted(merged)}, f)
+        os.replace(tmp, CLIPS_IDX)
+        return True
+    except Exception as ex:
+        log("索引写入失败 %s: %s" % (CLIPS_IDX, ex))
+        return False
+
+
 # ---------------- 同步逻辑 ----------------
 def safe_dest(*parts):
     p = os.path.join(ARCHIVE, *parts)
@@ -338,9 +373,9 @@ def same_file(path, size):
 
 
 def same_content(dest, entry, exfat):
-    """归档区已有文件与车机镜像中的片段逐字节比对。
+    """缓存区已有文件与车机镜像中的片段逐字节比对。
     只比大小会漏掉同尺寸就地改写(车机复用同一 exFAT 簇、覆盖写同一事件名),
-    那类改动在归档区留下的是旧内容。这里按块流式比较, 不整读进内存。
+    那类改动在缓存区留下的是旧内容。这里按块流式比较, 不整读进内存。
     返回 True=内容一致(可跳过), False=不同或读取失败(需要重抄)。"""
     try:
         if os.path.getsize(dest) != entry.size:
@@ -415,9 +450,9 @@ _PACE_CACHE = {"mtime": None, "on": False}
 
 
 def pace_on():
-    """归档限速开关(网页「行车锁」下方复选框, settings.json 的 archive_pace)。
-    开启时车机写盘期间每 MB 让出 0.15s, 优先保证车机写入; 关闭则全速归档与读取。
-    按 settings.json 的 mtime 缓存, 网页改完下一轮归档即生效。"""
+    """缓存限速开关(网页「行车锁」下方复选框, settings.json 的 archive_pace)。
+    开启时车机写盘期间每 MB 让出 0.15s, 优先保证车机写入; 关闭则全速缓存与读取。
+    按 settings.json 的 mtime 缓存, 网页改完下一轮缓存即生效。"""
     try:
         mt = os.stat(SETTINGS_FILE).st_mtime_ns
     except OSError:
@@ -434,8 +469,8 @@ def pace_on():
 
 
 def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
-    """把镜像里的文件写到归档区, 返回写入字节数。
-    SY910: 默认全速搬运; 网页开启「车机写入时限速归档」后, 车机写盘期间每 MB 让出 0.15s。
+    """把镜像里的文件写到缓存区, 返回写入字节数。
+    SY910: 默认全速搬运; 网页开启「车机写入时限速缓存」后, 车机写盘期间每 MB 让出 0.15s。
     hold 参数保留兼容旧调用, 不再触发整段暂停。
     allow_active=True: 仅给已确认停车哨兵的最新事件用, 不适用于 RecentClips/行车。"""
     if allow_active:
@@ -454,7 +489,7 @@ def copy_entry(exfat, entry, dest_path, hold=True, allow_active=False):
                 if allow_active:
                     if not sentry_sync_allowed():
                         raise RuntimeError("停车哨兵状态未确认, 暂停搬运")
-                # 归档限速(网页可关): 开启且车机在写时, 每 MB 让出一小步, 不把整轮归档挂起
+                # 缓存限速(网页可关): 开启且车机在写时, 每 MB 让出一小步, 不把整轮缓存挂起
                 if pace_on() and _car_writing():
                     time.sleep(0.15)
                 if not hold:
@@ -574,7 +609,7 @@ def ev_dt(ev):
         return None
 
 
-# 墓碑: sentry-viewer.py 清理盒子侧哨兵/手动保存归档时把 "分类/事件名" 记进 /archive/.pruned,
+# 墓碑: sentry-viewer.py 清理盒子侧哨兵/手动保存缓存时把 "分类/事件名" 记进 /archive/.pruned,
 # 这里读到就跳过 —— 车机 U 盘上还留着的旧事件若不跳过, 会被当成新片段重抄回来,
 # 形成 删除→重抄 的死循环 (和 RecentClips 滚动窗口同理)
 def load_pruned():
@@ -636,20 +671,14 @@ def sentry_rank(exfat, cur):
 
 
 def roll_min():
-    """行车记录归档窗口(分钟), 由页面「行车记录保留」决定, 1 小时~7 天。"""
-    try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
-            s = json.load(f) or {}
-        v = int(s.get("recent_keep_min", 60) or 60)
-    except Exception:
-        v = 60
-    return max(60, min(v, 10080))
+    """留存跟随镜像, 窗口默认关闭; 不再读页面设置。"""
+    return 0
 
 
 def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None, progress=None, allow_active=False):
     """跑一轮; 返回 (新增文件数, 字节数)
-    progress(done, total, done_bytes, total_bytes, force) 用于网页展示「已归档百分比」:
-    total 是本轮扫描到的有效片段, done 是其中已在归档区(或刚搬完)的片段。"""
+    progress(done, total, done_bytes, total_bytes, force) 用于网页展示「已缓存百分比」:
+    total 是本轮扫描到的有效片段, done 是其中已在缓存区(或刚搬完)的片段。"""
     if allow_active and (not cats or tuple(cats) != ("SentryClips",)):
         raise ValueError("allow_active 只允许 SentryClips 哨兵通道")
     cur = scan(exfat, cats, newest_events)
@@ -701,22 +730,26 @@ def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None,
         if cut is not None and cat == "RecentClips":
             d = ev_dt(ev)
             if d and d < cut:
-                continue          # 超出归档窗口, 留在车机里, 不再抄
+                continue          # 超出缓存窗口, 留在车机里, 不再抄
         key = "%s/%s/%s" % (cat, ev, name)
         sig = [e.size, e.vdl, e.mtime]
         dest = safe_dest(cat, ev, name)
         total += 1
         total_bytes += e.size
+        if cmp_cache.get(key) == sig:
+            done += 1
+            done_bytes += e.size
+            continue
         if same_file(dest, e.size):
-            # 同尺寸不代表同内容: 车机复用事件名/簇覆盖写时, 归档区留着旧字节。
-            # 首次观察只建立签名基线, 不读取旧归档内容; 之后只有签名变化才逐字节复核。
+            # 同尺寸不代表同内容: 车机复用事件名/簇覆盖写时, 缓存区留着旧字节。
+            # 首次观察只建立签名基线, 不读取旧缓存内容; 之后只有签名变化才逐字节复核。
             prev = cmp_cache.get(key)
             if prev == sig:
                 done += 1
                 done_bytes += e.size
                 continue
             if prev is None:
-                # 旧状态文件没有 __cmp__ 时不能把所有历史归档全读一遍,
+                # 旧状态文件没有 __cmp__ 时不能把所有历史缓存全读一遍,
                 # 否则 59GB 首轮会打满 U 盘 I/O; 先记基线, 后续签名变化再复核。
                 cmp_cache[key] = sig
                 done += 1
@@ -737,27 +770,17 @@ def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None,
     if progress:
         progress(done, total, done_bytes, total_bytes, True)
     for (key, e, dest, sig) in ready:
-        try:
-            n = copy_entry(exfat, e, dest, hold=hold, allow_active=allow_active)
-            copied += 1
-            bytes_ += n
-            done += 1
-            done_bytes += n
-            _mark_hot(dest)
-            cmp_cache[key] = sig
-            log("已同步 %s (%d KB)" % (key, n // 1024))
-            if progress:
-                progress(done, total, done_bytes, total_bytes, False)
-        except Exception as ex:
-            log("同步失败 %s: %s" % (key, ex))
-            try:
-                os.unlink(dest + ".part")
-            except OSError:
-                pass
-            new_pending[key] = sig
+        # 缓存区不再保存任何原片: 这里只登记「可转码」状态, 派生产物由网页侧按勾选档位生成
+        done += 1
+        done_bytes += e.size
+        cmp_cache[key] = sig
+        if not quiet:
+            log("登记待转码 %s (%d KB)" % (key, e.size // 1024))
+        if progress:
+            progress(done, total, done_bytes, total_bytes, False)
     if progress:
         progress(done, total, done_bytes, total_bytes, True)
-    # 签名基线只保留本轮仍存在的片段, 防止 __cmp__ 随历史归档单调膨胀、每轮全量重写。
+    # 签名基线只保留本轮仍存在的片段, 防止 __cmp__ 随历史缓存单调膨胀、每轮全量重写。
     curkeys = {"%s/%s/%s" % (cat, ev, name) for (cat, ev, name) in cur}
     if cats:
         state["__cmp__"] = {k: v for k, v in cmp_cache.items()
@@ -766,6 +789,10 @@ def do_sync(exfat, state, quiet=False, cats=None, hold=True, newest_events=None,
         state["__cmp__"] = {k: v for k, v in cmp_cache.items() if k in curkeys}
     state[pending_key] = new_pending
     save_state(state)
+    # 清单 = 本轮仍在镜像里的已写完片段(已登记签名即视为写完)
+    curkeys_now = {"%s/%s/%s" % (cat, ev, name) for (cat, ev, name) in cur}
+    verified = {k for k in cmp_cache.keys() if k in curkeys_now}
+    write_clips_index(verified, cats=cats)
     return copied, bytes_
 
 
@@ -941,7 +968,7 @@ def publish_recent_only(recent, driving=None, sei_ts=0.0):
         pass
 
 
-# 探测独立成线程: 定时归档一次要搬几百 MB、还会因车机写盘暂停几十秒,
+# 探测独立成线程: 定时缓存一次要搬几百 MB、还会因车机写盘暂停几十秒,
 # 放在主循环里会把 write-cat 卡成旧的, 页面就会误报"车机正在写入/上锁"。
 # 线程用自己的只读句柄, 每秒固定更新状态, 不受搬运阻塞。
 PROBE_URGENT = threading.Event()
@@ -979,8 +1006,8 @@ def probe_loop(stop_event=None):
                     x = None
                 last_sig = None
                 if sei_drv is not False:
-                    # 真行车/未判定时不留哨兵优先排队; 明确停车哨兵时保留自动归档触发,
-                    # 否则 probe_loop 每秒清一次, 归档循环永远抢不到这个事件。
+                    # 真行车/未判定时不留哨兵优先排队; 明确停车哨兵时保留自动缓存触发,
+                    # 否则 probe_loop 每秒清一次, 缓存循环永远抢不到这个事件。
                     PROBE_URGENT.clear()
                 now = time.time()
                 if force_sei or now - last_sei >= SEI_PROBE_SEC:
@@ -1048,7 +1075,7 @@ def probe_loop(stop_event=None):
                             PROBE_URGENT.clear()
                     publish_write_cat(sig, last_sig, drv, recent, sei_ts=last_sei)
                     if _cat_changed(sig, last_sig, "SentryClips"):
-                        # 哨兵单独走自动优先通道; SavedClips 与 RecentClips 一起走常规归档。
+                        # 哨兵单独走自动优先通道; SavedClips 与 RecentClips 一起走常规缓存。
                         PROBE_URGENT.set()
                     last_sig = sig
             finally:
@@ -1108,7 +1135,7 @@ def car_idle_seconds():
 
 def sentry_sync_allowed():
     """停车哨兵优先通道: 只认 SEI 探针明确判定的 driving=false。
-    只给 SentryClips 最新事件用; SavedClips/RecentClips 走常规归档。
+    只给 SentryClips 最新事件用; SavedClips/RecentClips 走常规缓存。
     状态未知/driving=true/driving=null 一律拒绝。"""
     state = _write_cat_state()
     if state is None:
@@ -1117,7 +1144,7 @@ def sentry_sync_allowed():
 
 
 def archive_interval_min():
-    """网页设置的归档间隔(分钟), 默认 10, 范围 1-1440。每轮现读, 改完即生效。"""
+    """网页设置的缓存间隔(分钟), 默认 10, 范围 1-1440。每轮现读, 改完即生效。"""
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             v = int(json.load(f).get("archive_interval_min", 10) or 10)
@@ -1140,7 +1167,7 @@ def write_sched(last, running, copied=0, msg="", progress=None):
         if progress:
             rec.update(progress)
         elif last:
-            # 哨兵优先通道/顺延等小状态沿用上一轮的整体归档百分比, 不要冲成 0;
+            # 哨兵优先通道/顺延等小状态沿用上一轮的整体缓存百分比, 不要冲成 0;
             # last=0 表示服务刚起还没跑过完整一轮, 旧百分比不能带过来
             for k in ("done", "total", "pct", "done_bytes", "total_bytes"):
                 if k in old:
@@ -1163,7 +1190,7 @@ def main():
     exfat = None
     last_wait_log = 0.0
     # 常驻服务启动时绝不预先打开镜像: 车机可能正在行车/写盘, 先只做 stat,
-    # 等连续静止 SENTRY_IDLE_MIN 分钟后由归档循环/probe_loop 再打开。
+    # 等连续静止 SENTRY_IDLE_MIN 分钟后由缓存循环/probe_loop 再打开。
     if args.dump or args.once:
         while exfat is None:
             try:
@@ -1179,14 +1206,14 @@ def main():
             return 0
         log("在线同步启动: %s (簇 %dB, %d 簇)" % (IMG, exfat.cluster_size, exfat.cluster_count))
     else:
-        log("在线同步服务启动: SY910 行车/写入中照常归档 (只读搬运, %s)" %
+        log("在线同步服务启动: SY910 行车/写入中照常登记 (只读扫描, %s)" %
             ("限速已开: 每 MB 让 0.15s" if pace_on() else "全速不限速"))
     state = load_state()
     if args.once:
-        # --once 必须与常驻服务走同一套约束: 先看挂载点(网页管理中/归档占用时 /archive
-        # 可能没挂真实存储, 直接写会把片段落到系统盘), 再拿共享锁避免和网页挂载/归档抢 U 盘。
+        # --once 必须与常驻服务走同一套约束: 先看挂载点(网页管理中/缓存占用时 /archive
+        # 可能没挂真实存储, 直接写会把片段落到系统盘), 再拿共享锁避免和网页挂载/缓存抢 U 盘。
         if os.path.ismount(MNT):
-            log("单轮跳过: %s 仍是挂载点, U 盘正被网页管理/归档占用" % MNT)
+            log("单轮跳过: %s 仍是挂载点, U 盘正被网页管理/缓存占用" % MNT)
             exfat.close()
             return 0
         lk = usb_shared_lock()
@@ -1202,8 +1229,8 @@ def main():
             usb_unlock(lk)
             exfat.close()
 
-    # 定时归档调度: 每 5s 醒一次, 到点(间隔可在网页自定义, 默认10分钟)或收到
-    # 「立即归档」触发文件才搬; SY910 行车/写入中照常归档, 仅挂载占用/持锁冲突跳过。
+    # 定时缓存调度: 每 5s 醒一次, 到点(间隔可在网页自定义, 默认10分钟)或收到
+    # 「立即缓存」触发文件才搬; SY910 行车/写入中照常缓存, 仅挂载占用/持锁冲突跳过。
     last_run = 0.0
     try:
         with open(ARCHIVE_SCHED_FILE, encoding="utf-8") as f:
@@ -1216,9 +1243,9 @@ def main():
     last_sentry_auto = 0.0
     lock_miss = 0
     # 哨兵优先通道: 独立线程每 1 秒轻扫一次; 停车哨兵每 60 秒自动检查最新
-    # SentryClips 事件。SavedClips 与 RecentClips 只走常规归档, 不混入哨兵通道。
+    # SentryClips 事件。SavedClips 与 RecentClips 只走常规缓存, 不混入哨兵通道。
     threading.Thread(target=probe_loop, daemon=True).start()
-    write_sched(last_run, False, msg=("等待下一轮归档" if last_run else "等待首轮归档"))
+    write_sched(last_run, False, msg=("等待下一轮缓存" if last_run else "等待首轮缓存"))
     prog_mark = {"t": 0.0}
 
     def on_progress(done, total, done_bytes, total_bytes, force=False):
@@ -1232,14 +1259,14 @@ def main():
             pct = max(0, min(100, int(done_bytes * 100.0 / total_bytes)))
         elif total > 0:
             pct = max(0, min(100, int(done * 100.0 / total)))
-        write_sched(last_run, True, msg="归档中", progress={
+        write_sched(last_run, True, msg="缓存中", progress={
             "done": done, "total": total, "pct": pct,
             "done_bytes": done_bytes, "total_bytes": total_bytes})
 
     while True:
         time.sleep(1)
         now = time.time()
-        # 停车哨兵写入期间: 允许自动归档最新哨兵事件。只认 SEI 探针明确判定的
+        # 停车哨兵写入期间: 允许自动缓存最新哨兵事件。只认 SEI 探针明确判定的
         # driving=false, 未知(driving=null)或行车一律不碰。
         # 注意: 这里必须用独立变量读 write-cat; 不能叫 state。
         # 主循环里的 state 是持久同步状态(__pending__/__cmp__), 一旦被
@@ -1251,7 +1278,7 @@ def main():
             PROBE_URGENT.set()
             last_sentry_auto = now
         if PROBE_URGENT.is_set():
-            # 行车/车机未静止: 哨兵优先通道不做; 清标记并落到常规归档, 不空转跳过本轮。
+            # 行车/车机未静止: 哨兵优先通道不做; 清标记并落到常规缓存, 不空转跳过本轮。
             if not sentry_sync_allowed():
                 PROBE_URGENT.clear()
                 now2 = time.time()
@@ -1279,7 +1306,7 @@ def main():
                                     msg="哨兵优先同步 %d 个片段" % n)
                     else:
                         # 第一轮只记 pending(等连续两轮签名一致), 若本轮没搬成,
-                        # 下一轮立刻再确认一次, 别等到定时归档。
+                        # 下一轮立刻再确认一次, 别等到定时缓存。
                         pend = state.get("__pending__", {})
                         if any(k.startswith("SentryClips/") for k in pend):
                             # 只重试 SentryClips; 不能因为 SavedClips 有 pending 就让哨兵通道空转。
@@ -1290,18 +1317,18 @@ def main():
                     usb_unlock(lk)
                 continue
         trig = os.path.exists(ARCHIVE_NOW_FLAG)
-        iv = archive_interval_min() * 60
+        iv = min(archive_interval_min() * 60, REGISTER_SEC)
         due = (time.time() - last_run) >= iv
         if not (trig or due):
             continue
-        # SY910: 行车/车机写入中照常归档, 不再顺延; 仅挂载占用/持锁冲突时跳过本轮。
+        # SY910: 行车/车机写入中照常缓存, 不再顺延; 仅挂载占用/持锁冲突时跳过本轮。
         if os.path.ismount(MNT):
             continue
         lk = usb_shared_lock()
         if lk is None:
             lock_miss += 1
             if lock_miss in (1, 20, 80):
-                log("跳过本轮: U盘被网页管理/归档占用, 或锁文件不可写 (%s), 连续 %d 轮" % (USB_LOCK, lock_miss))
+                log("跳过本轮: U盘被网页管理/缓存占用, 或锁文件不可写 (%s), 连续 %d 轮" % (USB_LOCK, lock_miss))
             continue
         lock_miss = 0
         try:
@@ -1320,7 +1347,7 @@ def main():
             except OSError as ex:
                 log("镜像不可读: %s" % ex)
                 continue
-            write_sched(last_run, True, msg="归档中")
+            write_sched(last_run, True, msg="缓存中")
             n, b = do_sync(exfat, state, cats=("RecentClips", "SavedClips"), progress=on_progress)
             last_run = time.time()
             if trig:
@@ -1331,10 +1358,10 @@ def main():
             write_sched(last_run, False, copied=n,
                         msg="本轮 %d 个新片段, %.1f MB" % (n, b / 1048576))
             if n:
-                log("定时归档完成: %d 个新片段, %.1f MB%s" % (n, b / 1048576, " (立即归档)" if trig else ""))
+                log("定时缓存完成: %d 个新片段, %.1f MB%s" % (n, b / 1048576, " (立即缓存)" if trig else ""))
         except Exception as e:
-            log("归档异常: %s" % e)
-            write_sched(last_run, False, msg="归档异常: %s" % str(e)[:120])
+            log("缓存异常: %s" % e)
+            write_sched(last_run, False, msg="缓存异常: %s" % str(e)[:120])
         finally:
             usb_unlock(lk)
 

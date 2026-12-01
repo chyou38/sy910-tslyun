@@ -209,7 +209,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.145"
+APP_VERSION = "3.2.152"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -7999,7 +7999,7 @@ function jobAdd(id, title) {
 function jobDrop(id) { jobsWrite(jobsRead().filter(x => x.id !== id)); }
 function libJobRows() {
   const l = jobsRead()
-    .filter(j => j && j.id && (Date.now() - (Number(j.ts) || 0) < 6 * 3600 * 1000))
+    .filter(j => j && j.id && (Date.now() - (Number(j.ts) || 0) < 30 * 60 * 1000))
     .map(j => ({ id: j.id, label: j.title || ('合成 ' + String(j.id).slice(-6)), pct: null }));
   Object.keys(pushJobs).forEach(k => l.push({ id: k, label: pushJobs[k].label, pct: 'push' }));
   return l;
@@ -14802,23 +14802,31 @@ def usb_sync_busy():
     """live-sync 正在搬新录像(持 USB 共享锁) → True, 后台预热/缩略图让路。
     2026-11-25 实测: 新事件落盘 + live-sync 逐路拷贝 + 预缓冲硬转三峰叠加,
     CMA 被占到 0、load 冲 4.8, 播放排队 60-90s。探测方式: 对同一把锁试独占,
-    拿不到就说明 live-sync(LOCK_SH)或网页 U 盘管理(LOCK_EX)正在干活。1s 缓存防抖。"""
+    拿不到就说明 live-sync(LOCK_SH)或网页 U 盘管理(LOCK_EX)正在干活。1s 缓存防抖。
+    2026-12-01: live-sync 已改为只登记元数据(不再搬原片), 每 5 秒一轮的短暂共享锁
+    会把这里一直判成 busy、把预缓冲永久挡死。改成连采 3 次(间隔 0.15s),
+    只要有一次抢到独占锁就认为没有排他操作在进行 —— 只读扫描与预缓冲可以并发。"""
     now = time.time()
     if now - _SYNC_BUSY_CACHE["ts"] < 1.0:
         return _SYNC_BUSY_CACHE["v"]
-    busy = False
-    try:
-        fd = os.open(os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock"),
-                     os.O_CREAT | os.O_RDWR, 0o644)
+    busy = True
+    lock_path = os.environ.get("TSF_USB_LOCK", "/tmp/tsf-usb.lock")
+    for _try in range(3):
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                busy = False
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
         except OSError:
-            busy = True
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
+            pass
+        if not busy:
+            break
+        time.sleep(0.15)
     _SYNC_BUSY_CACHE["ts"] = now
     _SYNC_BUSY_CACHE["v"] = busy
     return busy
@@ -14985,6 +14993,15 @@ def car_active_for_background():
     return (time.time() - float(_CAR_WRITE.get("changed") or 0.0)) < CAR_ACTIVE_SEC
 
 
+def car_writing_hard():
+    """车机正在写盘且属于「行车记录」-> 后台转码/预缓冲必须完全让路。
+    停车哨兵的循环录像虽然也在写盘(约 3MB/s), 但那是慢速顺序写、盘带宽有余量
+    (实测车机写入中读镜像仍有 5.19MB/s), 不该把后台转码永久挡死 ——
+    否则停车哨兵期间派生副本永远为 0, 所有播放/导出都退化成从镜像物化原片, 事事都慢。
+    行车(真在开)才严格让路。"""
+    return car_active_for_background() and not sentry_writing_only()
+
+
 def drive_watch_loop(stop_event=None):
     """行车锁看门狗: 每 1s 跟踪车机写入状态供页面显示; 若行车锁开启且车机正在写入时
     镜像仍被本地挂载(异常态), 主动归还车机导出, 车机写入永远第一优先。
@@ -15143,7 +15160,7 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False):
         _thumb_touch(out)
         _thumb_write_meta(out, fp, kind, ss_t)
         return out
-    if (car_active_for_background() and not force and not _is_sentry_clip(fp)
+    if (car_writing_hard() and not force and not _is_sentry_clip(fp)
             and not str(fp).startswith(IMG_URL) and "/RecentClips/" in str(fp)):
         return None
     try:
@@ -18918,8 +18935,8 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
     # 这是所有转码路径的总闸: 后台预缓冲、FEISHU 视频、用户下载/导出都受它约束。
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
-    if car_active_for_background() or usb_sync_busy():
-        return fp
+    if car_writing_hard():
+        return fp   # 只读扫描(live-sync 共享锁)与转码读镜像可以并发, 不再因此回退原片
     if not os.path.isfile(FFMPEG_BIN):
         return fp
     if cancel is not None and cancel.is_set():
@@ -19384,7 +19401,7 @@ def prewarm_loop():
             if not storage_ready():
                 time.sleep(30)
                 continue
-            if car_active_for_background():
+            if car_writing_hard():
                 time.sleep(30)
                 continue
             thumb_migrate_legacy()
@@ -19405,9 +19422,7 @@ def prewarm_loop():
             # USBGUARD: 车机正在写 U 盘时后台预缓冲一律让路(缓存与镜像同一块盘);
             # 哨兵告警/手动保存写入不打断预缓冲(停车状态, 写入量小)
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or full_busy
-                    or play_hold_active() or usb_sync_busy()
-                    or car_active_for_background()
-                    or (car_writing() and not sentry_writing_only())):
+                    or play_hold_active() or car_writing_hard()):
                 time.sleep(15)
                 continue
             with _PREWARM_PICK_LOCK:
@@ -19443,9 +19458,7 @@ def prewarm_loop():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
                     if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active() or usb_sync_busy()
-                            or car_active_for_background()
-                            or (car_writing() and not sentry_writing_only())):  # USBGUARD
+                            or play_hold_active() or car_writing_hard()):  # USBGUARD
                         cancel.set()
                         return
                     time.sleep(0.5)
@@ -19460,8 +19473,13 @@ def prewarm_loop():
                     PREWARM["last"] = "%s/%s · %s · %ds" % (cat, name, qv, preview_seconds())
                     PREWARM["skip"].pop((fp, qv), None)
                 else:
-                    PREWARM["skip"][(fp, qv)] = PREWARM["skip"].get((fp, qv), 0) + 1
-                    time.sleep(30)
+                    # 片段还在车机落盘中(物化被退避)不算失败, 别让 skip 把人踢出队列一辈子
+                    _relp = _src_rel(fp)
+                    if _relp and time.time() < float(_IMG_MAT_BAD.get(_relp) or 0):
+                        time.sleep(20)
+                    else:
+                        PREWARM["skip"][(fp, qv)] = PREWARM["skip"].get((fp, qv), 0) + 1
+                        time.sleep(30)
             finally:
                 job_cancel.set()
                 Q_SEM.release()
@@ -19501,7 +19519,7 @@ def hw_fill_loop():
             # USBGUARD: 车机正在写 U 盘时硬解补档一律让路
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or full_busy
                     or play_hold_active() or PREWARM_PENDING or PREWARM.get("busy")
-                    or usb_sync_busy() or car_active_for_background()):
+                    or car_writing_hard()):
                 time.sleep(30)
                 continue
             with _PREWARM_PICK_LOCK:
@@ -19538,8 +19556,8 @@ def hw_fill_loop():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
                     if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active() or PREWARM.get("busy") or usb_sync_busy()
-                            or car_active_for_background()):  # USBGUARD
+                            or play_hold_active() or PREWARM.get("busy")
+                            or car_writing_hard()):  # USBGUARD
                         cancel.set()
                         return
                     time.sleep(0.5)
@@ -19981,8 +19999,7 @@ def thumb_prewarm_loop():
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _VARIANT_JOBS
-                    or play_hold_active() or usb_sync_busy()
-                    or car_active_for_background()):
+                    or play_hold_active() or car_writing_hard()):
                 time.sleep(5)   # 播放中/刚播放完 10 分钟内暂停抽帧, 播放一停就尽快恢复
                 continue
             fp = _thumb_pick()
@@ -20499,10 +20516,24 @@ def _export_worker(job_id, paths, out_path, total, wm, q="720p"):
     errfh = None
     tmpdir = os.path.join(STITCH_DIR, "ex-" + job_id.replace("/", "_"))
     os.makedirs(tmpdir, exist_ok=True)
-    # 镜像源先物化到临时区 (新架构原片不落缓存区); 用原名软链接保住 cam_of 判定
+    # 镜像源先找缓存区派生副本: 目标档 <=720p 时 480p/360p 派生画质够用(导出单格本身很小),
+    # 直接用派生能省掉整段原片物化(六路约 300MB, 是推送慢的主因)。
     for _i, _p in enumerate(paths):
         if not str(_p).startswith(IMG_URL):
             continue
+        _vp = ""
+        if str(q) in ("360p", "480p", "720p"):
+            _vp = _variant_play(_p, "480p") or _variant_play(_p, "360p")
+        if _vp and os.path.isfile(_vp):
+            _lp0 = os.path.join(tmpdir, str(_p)[len(IMG_URL):].rsplit("/", 1)[-1])
+            try:
+                if not os.path.exists(_lp0):
+                    os.symlink(_vp, _lp0)
+                paths[_i] = _lp0
+                continue
+            except OSError:
+                paths[_i] = _vp
+                continue
         _rp = _materialize(_p)
         if not _rp or not os.path.isfile(_rp):
             with STITCH_LOCK:
@@ -22154,21 +22185,140 @@ def _img_stat(url):
         return None
 
 
+_IMG_MAT_THR = {"t": 0.0, "n": 0.0, "lock": threading.Lock()}
+
+
+def _img_rate_mat():
+    """物化(导出/推送/合成回源)专用带宽, 与播放令牌桶分开, 免得被多路播放饿死。
+    用户主动点导出/推送是在等结果的: 给 10MB/s; 真行车写盘时压到 5MB/s 让路。
+    停车哨兵写盘属于慢速顺序写, 盘带宽有余量, 维持 10MB/s。"""
+    try:
+        base = float(os.environ.get("TSF_IMG_MAT_MB", "10") or 10)
+    except Exception:
+        base = 10.0
+    if car_writing_hard():
+        base = min(base, 5.0)
+    return max(1.0, base) * 1048576.0
+
+
+def _img_throttle_mat(nbytes):
+    rate = _img_rate_mat()
+    with _IMG_MAT_THR["lock"]:
+        now = time.time()
+        if not _IMG_MAT_THR["t"]:
+            _IMG_MAT_THR["t"] = now
+        _IMG_MAT_THR["n"] += nbytes
+        over = _IMG_MAT_THR["n"] / rate - (now - _IMG_MAT_THR["t"])
+        if over > 0:
+            time.sleep(min(over, 0.25))
+            _IMG_MAT_THR["t"] = time.time()
+            _IMG_MAT_THR["n"] = 0.0
+
+
+_IMG_MAT_BAD = {}     # rel -> 下次可重试时间戳(源还在写/内容残缺时先退避, 免得反复烧带宽)
+_IMG_MAT_FAIL = {}    # rel -> 连续失败次数, 用来做指数退避
+_IMG_MAT_LOCK = threading.Lock()
+_MAT_PROBE = {}       # stage 文件 -> (源大小, 源mtime) 已验证过 moov, 免得每次播放都重探
+
+
+def _mat_tail_ok(path, nbytes=65536):
+    """mp4 尾部不能是整片空白: 车机预分配大小还没写完时, 尾部是 0 或脏数据,
+    ffmpeg 会报 Invalid data / 只解出十几秒。正常文件尾部至少有 ftyp/moov 或 mdat 数据。"""
+    try:
+        sz = os.path.getsize(path)
+        if sz < 4096:
+            return False
+        with open(path, "rb") as f:
+            f.seek(max(0, sz - nbytes))
+            b = f.read()
+        if not b:
+            return False
+        zero = b.count(b"\x00")
+        return zero < len(b) * 0.99      # 尾部 99% 以上是零字节 -> 判为未写完
+    except OSError:
+        return False
+
+
+def _mat_probe_ok(path):
+    """最硬的判据: mp4 里必须有可解析的 moov。车机先占大小后写数据时, 文件看着完整
+    但没有 moov, ffmpeg 会报 moov atom not found / Invalid data。ffprobe 只读索引, 很快。"""
+    ff = os.environ.get("TSF_FFPROBE_BIN") or (globals().get("FFPROBE_BIN") or "ffprobe")
+    try:
+        r = subprocess.run([ff, "-v", "error", "-f", "mp4",
+                            "-show_entries", "format=duration",
+                            "-of", "default=nw=1:nk=1", path],
+                           capture_output=True, timeout=25)
+        if r.returncode != 0:
+            return False
+        try:
+            return float((r.stdout or b"").strip().decode("utf-8", "ignore") or 0) > 0.2
+        except ValueError:
+            return False
+    except Exception:
+        return True          # ffprobe 不可用时不做误杀, 交给转码侧兜底
+
+
+def _mat_stat_stable(url):
+    """确认这一段车机已经写完: 刚改动过的文件隔 2 秒再采一次, 大小/时间戳不变才算稳定。"""
+    st = _img_stat(url)
+    if not st or st[0] <= 0:
+        return None
+    if time.time() - float(st[1] or 0) > 8:
+        return st                    # 早就落定的片段不额外等待
+    time.sleep(2.0)
+    st2 = _img_stat(url)
+    if st2 and st2[0] == st[0] and st2[1] == st[1]:
+        return st2
+    return None
+
+
+def _mat_bad(rel, base=15):
+    """物化失败退避: 连续失败次数越多退避越久, 免得半截片段把带宽和 CPU 一直占着。"""
+    with _IMG_MAT_LOCK:
+        n = int(_IMG_MAT_FAIL.get(rel) or 0) + 1
+        _IMG_MAT_FAIL[rel] = n
+        wait = min(3600, base * (2 ** min(n - 1, 5)))
+        _IMG_MAT_BAD[rel] = time.time() + wait
+    return wait
+
+
+def _mat_ok(rel):
+    """物化成功: 失败计数清零, 退避解除。"""
+    with _IMG_MAT_LOCK:
+        _IMG_MAT_FAIL.pop(rel, None)
+        _IMG_MAT_BAD.pop(rel, None)
+
+
 def _materialize(url):
     """把镜像内文件落到临时文件, 供 ffmpeg/合成当真实输入; 命中已有副本直接复用。
-    临时区只做转码中转, 不长期保存原片。"""
+    临时区只做转码中转, 不长期保存原片。
+    2026-12-01: 车机"先分配大小后写数据"会让镜像里的片段看起来是完整大小、内容却是半截,
+    旧版直接按大小命中缓存 -> 坏的 stage 文件被永久复用, 转码反复 exit 183/5。
+    现在落地后校验 大小 + 尾部 + moov, 不合格就删掉并指数退避重试。"""
     if not str(url).startswith(IMG_URL):
         return url
     rel = url[len(IMG_URL):]
-    st = _img_stat(url)
+    with _IMG_MAT_LOCK:
+        if time.time() < float(_IMG_MAT_BAD.get(rel) or 0):
+            return ""
+    st = _mat_stat_stable(url)
     if not st:
+        _mat_bad(rel, 10)                 # 还在写, 10 秒后再来
         return ""
     key = hashlib.sha1(rel.encode()).hexdigest()[:20]
     out = os.path.join(STAGE_DIR, key + ".mp4")
     try:
-        if os.path.isfile(out) and os.path.getsize(out) == st[0]:
-            os.utime(out, None)
-            return out
+        if (os.path.isfile(out) and os.path.getsize(out) == st[0]
+                and _mat_tail_ok(out)):
+            if _MAT_PROBE.get(out) == (st[0], st[1]) or _mat_probe_ok(out):
+                if len(_MAT_PROBE) > 400:
+                    _MAT_PROBE.clear()
+                _MAT_PROBE[out] = (st[0], st[1])
+                os.utime(out, None)
+                _mat_ok(rel)
+                return out
+        if os.path.isfile(out):
+            os.unlink(out)            # 大小对不上/尾部空白/没 moov: 旧缓存是坏的, 不能再用
     except OSError:
         pass
     s = _img_src()
@@ -22187,9 +22337,21 @@ def _materialize(url):
                 pass
         with open(tmp, "wb") as f:
             for chunk in s.iter_range(rel, 0, st[0]):
-                _img_throttle(len(chunk))   # 物化也过全局令牌桶, 车机写入第一优先
+                _img_throttle_mat(len(chunk))   # 物化走独立档, 车机写盘第一优先
                 f.write(chunk)
+        if (os.path.getsize(tmp) != st[0] or not _mat_tail_ok(tmp)
+                or not _mat_probe_ok(tmp)):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            _mat_bad(rel, 15)             # 内容残缺(没 moov), 退避后重试
+            return ""
         os.replace(tmp, out)
+        if len(_MAT_PROBE) > 400:
+            _MAT_PROBE.clear()
+        _MAT_PROBE[out] = (st[0], st[1])
+        _mat_ok(rel)
         return out
     except Exception:
         try:
@@ -22950,11 +23112,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "bad path"}, 400)
                 return
             if str(fp).startswith(IMG_URL):
-                got = _materialize(fp)
-                if not got:
-                    self._json({"error": "bad path"}, 400)
-                    return
-                fp = got
+                # 先看缓存区有没有完整派生副本(360p/480p): 合成单格只有 480 宽, 用派生不损画质,
+                # 而且派生是全长完整档、可直接 seek 到末尾 —— 省掉整段原片物化(六路 300MB)。
+                vp = _variant_play(fp, "360p") or _variant_play(fp, "480p")
+                if vp:
+                    fp = vp
+                else:
+                    got = _materialize(fp)
+                    if not got:
+                        self._json({"error": "bad path"}, 400)
+                        return
+                    fp = got
             paths.append(fp)
         try:
             tail = float((qs.get("tail") or ["0"])[0] or 0)
