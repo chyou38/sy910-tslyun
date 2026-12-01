@@ -1,14 +1,14 @@
 {
-  "version": "3.2.194",
+  "version": "3.2.195",
   "date": "2026-12-01",
   "notes": [
-    "修复派生文件被再次当源转码导致 derived/derived 递归：派生路径直接拒绝，回退原片",
-    "转码并发从固定 6 路改为按 CPU 核数封顶（4 核=3 路），避免手机播放时 CPU/IO 被后台打满",
-    "用户点播/媒体流活跃时后台预缓冲立即让路，不再叠加 ffmpeg",
-    "取消独立「归档区」，缓存区统一落在 TSF_CACHE 根目录（不再有 archive 子目录）"
+    "C 型：合成队列优先级生效——用户点播自动抬到档位优先级，后台预取排最低；预取连接断开不再取消后台合成",
+    "A 轻量版：合成单格增加隐藏 B 解码器，按段长 70% 提前预取下一段，播完原地交换、不重建网格",
+    "无缝边界：自动切段保留上一段最后一帧，新段首帧就绪后再撤，避免黑屏闪一下",
+    "六路原生不启用双解码器，只做下一段 metadata/缩略图轻量预取，避免 12 个解码器打满 RK3528"
   ],
   "sha256": {
-    "sentry-viewer.py": "60636a09119d37a46bd3a5a100accc51d67d3d7b98a96198c4585efdae15f007",
+    "sentry-viewer.py": "0187bfc54b43eb1320cc3d1f75b9ff93fc534d2307e5d2c010a9d8398638b91f",
     "tesla-live-sync.py": "a4a6aabeac55ed098d9502355f0e7a6d688c8167edaf45b52fba1b81e845263f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "R3VMh4L73b58rHv6bra4ZuFNDWOt+V94LMJPaaG3YpFGD+d3EqEP90EDnyZqvbdbHs8mlPVBuEzjiNEuHO46AQ=="
+  "sig": "mqceY5Asvpx1bSdc48WcCZjBvbLAGlYGHvY8A7XQfEcrvMzKIpkMtE64D+ms7S14kZzdnvJFoDeBvHlMV6IBDw=="
 }

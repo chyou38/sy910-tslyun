@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.194"
+APP_VERSION = "3.2.195"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1711,6 +1711,9 @@ body.ovfull .ovplay.fs-on .ovstage { max-width:none; margin:0; }
 /* 卡顿/换档瞬间: 盖住上一帧(冻结帧), 绝不留黑屏或浏览器播放键 */
 .ovcell .ovfreeze { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:5; display:none; }
 .ovcell.hold .ovfreeze { display:block; }
+/* A-4.1: 合成流下一段隐藏预解码器; 只在单格合成里启用, 不参与六路同步 */
+.ovcell .ovnext { position:absolute; inset:0; width:100%; height:100%; object-fit:cover;
+  opacity:0; pointer-events:none; z-index:3; }
 .ovcover .cov6 { position:absolute; inset:0; display:grid; grid-template-columns:repeat(3,1fr);
   grid-template-rows:repeat(2,1fr); }
 .cov6 .cov6img { width:100%; height:100%; object-fit:cover; display:block;
@@ -4278,7 +4281,7 @@ function ovCancelPending() {
 try { const q0 = String(localStorage.getItem('ovq') || ''); if (OV_Q_ORDER.indexOf(q0) >= 0) ovQ = q0; } catch (e) {}
 const ovCovers = {};       // 'cat/name' -> 合成帧封面
 const ovJobs = {};         // 'cat/name' -> 合成任务 id (本页内复用; 服务端按事件缓存产物)
-function ovVids() { return [...document.querySelectorAll('#ovgrid video')].filter(v => v._base); }
+function ovVids() { return [...document.querySelectorAll('#ovgrid video')].filter(v => v._base && !v._next); }
 function ovVid() { return ovVids()[0] || null; }
 function ovFmt(s) { s = Math.max(0, Math.floor(s || 0)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
 function ovKey(ev) { return ((ev && ev._cat) || currentCat) + '/' + ((ev && ev.name) || ''); }
@@ -4615,19 +4618,118 @@ function ovRenderClips(ev, ix) {
   el.innerHTML = '';
   el.classList.add('hide');
 }
-function ovClip(i) {
+function ovClip(i, keepHold) {
   ovClipIx = i || 0;
   ovLADone = -1;
   if (!ovEv) return;
-  ovBuildGrid(ovEv, ovClipIx);
+  ovBuildGrid(ovEv, ovClipIx, !!keepHold);
   ovLoadTel();
+}
+/* 合成单格的隐藏 B: 提前把下一段挂到第二个 video 上, 播完直接换, 不重建网格。
+   只在合成模式启用(单格=2 个解码器); 六路原生不挂 B, 避免 12 个解码器打满硬解。 */
+function ovCompositeLoad(el, nextIx) {
+  if (!el || !ovEv) return false;
+  const n = ovTL.n || groupVideos((ovEv && ovEv.videos) || []).length || 1;
+  if (nextIx >= n) return false;
+  const gv = ovPickVids(ovEv, nextIx) || [];
+  if (!gv.length) return false;
+  const base = compositeBase(gv);
+  if (!base) return false;
+  el._preloadFor = nextIx;
+  el._base = base;
+  el._composite = true;
+  el._nativeN = gv.length;
+  el._next = true;
+  el._compAdvance = false;
+  el.style.opacity = '0';
+  try {
+    el.src = base + '&q=' + compositeQ(gv.length) + '&prefetch=1&t=' + Date.now();
+    el.load();
+    el.playbackRate = ovRateVal;
+  } catch (e) { return false; }
+  return true;
+}
+function ovCompositePreload(main, nextIx) {
+  if (!main || !main._composite) return;
+  const cell = main.closest ? main.closest('.ovcell') : null;
+  if (!cell) return;
+  const b = cell._nextVid || cell.querySelector('.ovnext');
+  if (!b || b._preloadFor === nextIx) return;
+  ovCompositeLoad(b, nextIx);
+}
+/* 播完当前合成段: B 已就绪就原地交换 DOM, 没就绪就先冻住最后一帧再等 canplay */
+function ovCompositeAdvance(cell, a) {
+  if (!cell || !a || !a._composite) return;
+  const nextIx = (ovClipIx || 0) + 1;
+  const n = ovTL.n || groupVideos((ovEv && ovEv.videos) || []).length || 1;
+  if (nextIx >= n) return;
+  let b = cell._nextVid;
+  if (!b || !b._base || b._preloadFor !== nextIx) {
+    b = [...cell.querySelectorAll('.ovnext')].find(v => v._next) || null;
+  }
+  if (!b) return;
+  a._compAdvance = true;   /* 告诉 ovSyncOn 这一段由 B 交换处理, 不要同时重建网格 */
+  const swap = () => {
+    if (!b._base || b.readyState < 2) return false;
+    try { a.pause(); } catch (e) {}
+    a._next = true; a.style.opacity = '0';
+    b._next = false; b.style.opacity = '1'; b._compAdvance = false;
+    try { cell.insertBefore(b, a); } catch (e) {}
+    cell._nextVid = a;
+    /* 隐藏 B 初次转正: 补上和主 video 一样的事件监听, 否则它播完不会触发下一段 */
+    if (!b._ovCompBound) {
+      b._ovCompBound = true;
+      ['playing','waiting','emptied','pause','ended','loadeddata','seeked','timeupdate']
+        .forEach(en => b.addEventListener(en, ovCoverSync));
+      ['waiting','stalled'].forEach(en => b.addEventListener(en, () => ovHoldFrame(cell)));
+      b.addEventListener('ended', () => {
+        ovHoldFrame(cell);
+        if (b._composite) ovCompositeAdvance(cell, b);
+      });
+    }
+    ovClipIx = nextIx;
+    ovLADone = -1;
+    try { b.currentTime = 0; } catch (e) {}
+    if (ovWantPlay) b.play().catch(() => {});
+    ovClock(0, b.duration || 0);
+    try { ovLoadTel(); } catch (e) {}
+    ovCompositeLoad(a, nextIx + 1);
+    try { ovCoverSync(); } catch (e) {}
+    return true;
+  };
+  if (swap()) return;
+  /* B 还在起播/转码: 最后一帧已经冻住, 等 canplay; 2.5 秒仍没就绪才退回重建 */
+  let done = false;
+  const onCan = () => {
+    if (done) return;
+    done = true;
+    try { b.removeEventListener('canplay', onCan); } catch (e) {}
+    if (!swap()) ovClip(nextIx, true);
+  };
+  try { b.addEventListener('canplay', onCan); } catch (e) {}
+  setTimeout(() => {
+    if (done) return;
+    done = true;
+    try { b.removeEventListener('canplay', onCan); } catch (e) {}
+    ovClip(nextIx, true);
+  }, 2500);
 }
 /* 段尾提前预转码下一段: 当前段还剩 <=8s 时, 让后端先把下一段的同档位预览档建好,
    切段时直接命中缓存秒开, 不再等首播兜底那 2-3s。当前段已在播(服务端只发缓存、CPU 空闲),
    正好用来建下一段; urgent 作业仍受 Q_SEM 与车机写入闸约束, 不抢车机。 */
 function ovLookahead(main) {
-  /* 合成模式也要预转下一段: 合成输入命中 _variant_play 缓存才不用现解 6 路 4K */
-  if (!ovEv || !playbackSid || !main || main.paused) return;
+  if (!ovEv || !main || main.paused) return;
+  /* 合成单格: 不预转六路原生档, 直接把下一段合成流挂到隐藏 B 上(服务端最低优先级预取) */
+  if (main._composite) {
+    const segDur = ovTL.dur || (isFinite(main.duration) ? main.duration : 0);
+    const remain = segDur ? (segDur - (main.currentTime || 0)) : 0;
+    /* 合成一段 60s 实测要 30s 左右才压完, 按段长 70% 提前量预取; 30s 段=21s, 60s 段=42s */
+    const lead = segDur ? Math.max(18, Math.min(45, segDur * 0.7)) : 18;
+    if (segDur ? remain > lead : (main.currentTime || 0) < 15) return;
+    if ((ovClipIx || 0) + 1 < (ovTL.n || 1)) ovCompositePreload(main, ovClipIx + 1);
+    return;
+  }
+  if (!playbackSid) return;
   const n = ovTL.n || 1;
   if (ovClipIx >= n - 1) return;                 // 已是最后一段, 无下一段
   const dur = main.duration || 0;
@@ -4639,6 +4741,14 @@ function ovLookahead(main) {
   const gv = ovPickVids(ovEv, ovClipIx + 1) || [];
   const paths = gv.map(v => v.url).slice(0, 8);
   if (!paths.length) return;
+  /* A-4.3 六路原生只做轻量预取: 服务端预热下一段同档位, 浏览器顺手取下一段缩略图;
+     不创建隐藏 video, 不增加第 7~12 个解码器。 */
+  gv.forEach(v => {
+    try {
+      const tb = v.url.split('?')[0].replace('/media/', '/thumb/');
+      const im = new Image(); im.src = tb + '?t=1';
+    } catch (e) {}
+  });
   try {
     fetch('/api/playback/lookahead', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({sid: playbackSid, q: effQ(gv.length), sec: PREV_SEC, paths: paths}), keepalive: true}).catch(() => {});
@@ -4940,7 +5050,7 @@ function ovCoverSix(cov, vids) {
   });
   cov.appendChild(g);
 }
-function ovBuildGrid(ev, ix) {
+function ovBuildGrid(ev, ix, keepHold) {
   const g = document.getElementById('ovgrid');
   if (!g) return;
   /* 换段前先断掉上一批 6 条 Range 请求: HTTP/1.1 同域只有 6 条连接,
@@ -4972,6 +5082,7 @@ function ovBuildGrid(ev, ix) {
     if (g.dataset.clipKey !== key0) {
       g.dataset.clipKey = key0;
       [...g.querySelectorAll('.ovcell')].forEach(c => {
+        if (keepHold) return;   /* 无缝续播: 新段首帧就绪前保留上一段最后一帧, 不要露出黑底 */
         c.classList.remove('hold');
         const fz = c.querySelector('.ovfreeze');
         if (fz) fz.removeAttribute('src');
@@ -4988,6 +5099,13 @@ function ovBuildGrid(ev, ix) {
     vid.muted = true; vid.defaultMuted = true; vid.playsInline = true; vid.preload = 'auto';
     vid.setAttribute('playsinline', ''); vid.setAttribute('webkit-playsinline', 'true');
     cell.appendChild(vid);
+    /* A-4.1: 合成单格专用隐藏 B 解码器; 六路原生时保持空置, 避免 12 个解码器 */
+    const nvid = document.createElement('video');
+    nvid.muted = true; nvid.defaultMuted = true; nvid.playsInline = true; nvid.preload = 'auto';
+    nvid.setAttribute('playsinline', ''); nvid.setAttribute('webkit-playsinline', 'true');
+    nvid.className = 'ovnext'; nvid._next = true;
+    cell.appendChild(nvid);
+    cell._nextVid = nvid;
     /* 加载/缓冲/未自动播放时: 该路缩略图高斯模糊垫底 */
     const cov = document.createElement('div'); cov.className = 'ovcover';
     const cbg = document.createElement('img'); cbg.className = 'ovcoverbg'; cbg.alt = '';
@@ -5012,6 +5130,12 @@ function ovBuildGrid(ev, ix) {
     }
     /* 卡顿发生的瞬间, 视频元素里还是最后一帧: 先抓成图盖住, 免得浏览器自己变黑/变白 */
     ['waiting', 'stalled'].forEach(en => vid.addEventListener(en, () => ovHoldFrame(cell)));
+    vid._ovCompBound = true;
+    /* 合成段播完: 优先用隐藏 B 直接换, 不重建网格; 没就绪才退化成重建 */
+    vid.addEventListener('ended', () => {
+      ovHoldFrame(cell);
+      if (vid._composite) ovCompositeAdvance(cell, vid);
+    });
     const lb = document.createElement('span'); lb.className = 'ovcam';
     cell.appendChild(lb);
     g.appendChild(cell); cells.push(cell);
@@ -5019,6 +5143,16 @@ function ovBuildGrid(ev, ix) {
   ovQFail = [];
   cells.forEach((c, i) => {
     const vid = c.querySelector('video'), lb = c.querySelector('.ovcam');
+    const nvid = [...c.querySelectorAll('video')].find(v => v._next)
+      || c.querySelector('.ovnext');
+    if (nvid) {
+      c._nextVid = nvid;
+      /* 每次重建先清掉上一轮的隐藏预取源; 只有合成单格才在稍后重新挂下一段 */
+      try { nvid.pause(); nvid.removeAttribute('src'); nvid.load(); } catch (e) {}
+      nvid._base = ''; nvid._next = true; nvid._composite = false;
+      nvid._preloadFor = -1;
+      nvid.style.opacity = '0';
+    }
     if (i < vids.length) {
       const v = vids[i];
       const isComp = !!v._composite;
@@ -5063,6 +5197,7 @@ function ovBuildGrid(ev, ix) {
         [2, 3].forEach(n => { try { const im = new Image(); im.src = tbase + '?t=' + n; } catch (e) {} });
       }
       vid._base = v.url; vid._qswapped = false; vid._composite = isComp;
+      vid._compAdvance = false;
       vid._nativeN = isComp ? (+v._nativeN || 0) : 0;
       vid._hasFrame = false;   /* 换段/换源后重新等首帧, 出过画面才停帧 */
       vid._srcAt = Date.now(); vid._retryN = 0; vid._pendingAt = null;
@@ -5228,14 +5363,14 @@ function ovSyncOn() {
     /* 播完这一分钟: 自动接下一段 (画面、遥测、进度条一起换), 不用再点片段按钮。
        合成流 duration 是边播边长的, 不能用"接近 duration"判段尾, 只认 ended(服务端吐完关闭)。 */
     const segDone = main && (main._composite
-      ? main.ended
+      ? (main.ended && !main._compAdvance)
       : (main.duration > 0 && (main.ended ||
          (main.duration > PREV_SEC + 2 && main.currentTime >= main.duration - 0.25))));
     if (!ovAutoLock && segDone) {
       const groups = groupVideos((ovEv && ovEv.videos) || []);
       if (ovClipIx + 1 < groups.length) {
         ovAutoLock = true;
-        ovClip(ovClipIx + 1);
+        ovClip(ovClipIx + 1, true);
         setTimeout(() => { ovAutoLock = false; }, 2500);
       }
     }
@@ -22169,12 +22304,15 @@ def _comp_prio(qv):
     return COMP_PRIO.get(qv, 2)
 
 
-def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0):
+def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0, prio=None, prefetch=False):
     """登记一个合成任务; 同 key 已在队列/在跑就直接复用。
 
     低档插队(360p/480p 优先于 720p/1080p/orig); 队列里已有高档在跑超过 5 秒,
     直接被低档请求打断让它让路 —— 手机上打开一个事件要秒播, 不能等在 1080p 后面。
-    """
+    prio 显式传入时覆盖档位优先级; 预取用 9(最低), 用户点播默认按档位。
+    prefetch=True 标记这是后台下一段预取, 用户点播同 key 时会自动抬到档位优先级。"""
+    play_prio = _comp_prio(qv)
+    new_prio = play_prio if prio is None else int(prio)
     with COMP_QCOND:
         job = COMP_JOBS.get(cfile)
         if job and job.get("state") in ("queued", "running"):
@@ -22185,11 +22323,22 @@ def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0):
                 COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
                 COMP_QCOND.notify_all()
                 _comp_ensure_worker()
+            # 预取任务被用户真正点播时, 抬到当前档位优先级; 已在跑的不抢占, 只记状态
+            if new_prio < int(job.get("prio", 99)):
+                job["prio"] = new_prio
+                job["prefetch"] = bool(prefetch)
+                if job.get("state") == "queued":
+                    COMP_QUEUE[:] = [
+                        (new_prio if k == cfile else p, s, k)
+                        for p, s, k in COMP_QUEUE
+                    ]
+                    COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
+                    COMP_QCOND.notify_all()
             return job
         job = {"key": cfile, "state": "queued", "paths": list(paths), "qv": qv,
                "cfile": cfile, "part": cpart, "offset": float(offset or 0.0),
                "dur": 0.0, "size": 0, "err": "", "faststart": False, "ts": time.time(),
-               "prio": _comp_prio(qv), "preempted": False,
+               "prio": new_prio, "prefetch": bool(prefetch), "preempted": False,
                "tail": float(tail or 0.0)}
         COMP_JOBS[cfile] = job
         COMP_SEQ[0] += 1
@@ -22335,7 +22484,7 @@ def _comp_preheat_loop():
                         continue
                     _comp_enqueue(paths, q, cfile,
                                   "%s.%d.part" % (cfile, os.getpid()),
-                                  _event_offset(paths))
+                                  _event_offset(paths), prio=9, prefetch=True)
                     break       # 一次只排一个; 队列自身串行, 不必一次塞满
         except Exception:
             pass
@@ -23538,8 +23687,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         hdr_only(405)
 
-    def _serve_growing(self, part, final, job_key=""):
-        """跟发正在写入的合成文件: 多个客户端共用一条编码流, 不额外起 ffmpeg。"""
+    def _serve_growing(self, part, final, job_key="", prefetch=False):
+        """跟发正在写入的合成文件: 多个客户端共用一条编码流, 不额外起 ffmpeg。
+        prefetch 请求断连/45 秒没人读时不取消后台合成: 它本来就是替下一段先建缓存。"""
         deadline = time.time() + 25
         while not (os.path.isfile(part) and os.path.getsize(part) > 0):
             if os.path.isfile(final):
@@ -23599,13 +23749,15 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     break
                 if time.time() - idle > 45:
-                    if job_key:
+                    st = COMP_JOBS.get(job_key) or {}
+                    if job_key and not st.get("prefetch"):
                         _comp_cancel(job_key)   # 45 秒没人读: 认定客户端已不看, 停合成
                     break
                 time.sleep(0.02)
         except (BrokenPipeError, ConnectionResetError, OSError):
-            # 客户端不看了(关页面/切走/断网): 立刻停掉六路合成, 不等它跑完整段
-            if job_key:
+            # 客户端不看了(关页面/切走/断网): 用户点播立刻停合成; prefetch 继续建下一段缓存
+            st = COMP_JOBS.get(job_key) or {}
+            if job_key and not st.get("prefetch"):
                 _comp_cancel(job_key)
         return True
 
@@ -23649,6 +23801,9 @@ class Handler(BaseHTTPRequestHandler):
         qv = (qs.get("q") or ["360p"])[0]
         if qv not in ("360p", "480p", "720p", "1080p", "orig"):
             qv = "360p"
+        # A-4.1: 下一段由隐藏 video 以 prefetch=1 提前请求; 队列里排到最低优先级,
+        # 当前段播完/用户点开同一段时自动抬回正常档位优先级。
+        prefetch = (qs.get("prefetch") or ["0"])[0] == "1"
         # 多路合成的画布单格只有 480 宽, 1080p/原画输入对成片毫无增益,
         # 只会让 6 路 4K 同时解码把唯一 worker 占死(实测几分钟出不来) -> 多路一律压到 480p 上限。
         if len(paths) >= 2 and qv in ("1080p", "orig"):
@@ -23697,13 +23852,14 @@ class Handler(BaseHTTPRequestHandler):
             cfile = os.path.join(base, "stream-%s.mp4" % hashlib.sha1(
                 ("|".join(paths) + "|" + qv).encode()).hexdigest()[:16])
         cpart = _comp_part_path(cfile)
-        job = _comp_enqueue(paths, qv, cfile, cpart, off, tail)
+        job = _comp_enqueue(paths, qv, cfile, cpart, off, tail,
+                            prio=(9 if prefetch else None), prefetch=prefetch)
         _comp_dbg("enqueue %s state=%s off=%s" % (os.path.basename(cfile), job.get("state"), off))
         if (job.get("state") == "done" and os.path.isfile(cfile)
                 and os.path.getsize(cfile) > 1024):
             serve_file(self, cfile, inline=True)
             return
-        if not self._serve_growing(cpart, cfile, cfile):
+        if not self._serve_growing(cpart, cfile, cfile, prefetch):
             self._json({"error": "合成未就绪, 请稍后重试"}, 503)
 
     def _proxy_settings(self):
