@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.94"
+APP_VERSION = "3.2.97"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -7082,6 +7082,23 @@ function liveCompositeUrl(list, q) {
   return '/api/composite/stream?' + list.map(v => 'p=' + encodeURIComponent(v.url)).join('&') + '&q=' + encodeURIComponent(q);
 }
 /* 全景 = 服务端合成一条流: 盒子只跑一个 ffmpeg 进程, 浏览器只拉一路, 不用 6 路抢上行 */
+/* 六路合成在盒子上约 1.3x 实时供给(4K 硬解六路是瓶颈), 直接开播等于边播边等,
+   一点抖动就顿一下。这里先攒 3.5 秒缓冲再开播, 最多等 8 秒(总比黑屏强)。 */
+function lvBufferThenPlay(v) {
+  const t0 = Date.now(), need = 3.5;
+  const st = document.getElementById('lv-status');
+  const tick = () => {
+    if (v.readyState >= 3 && (v.buffered.length ?
+        (v.buffered.end(v.buffered.length - 1) - (v.currentTime || 0)) : 0) >= need) {
+      if (st) st.textContent = '';
+      v.play().catch(() => {}); return;
+    }
+    if (Date.now() - t0 > 8000) { if (st) st.textContent = ''; v.play().catch(() => {}); return; }
+    if (st) st.textContent = '缓冲中…';
+    setTimeout(tick, 300);
+  };
+  tick();
+}
 function liveCompositePlay(list, ev) {
   const vid = document.getElementById('lv-video');
   const stage = document.getElementById('lvstage');
@@ -7102,8 +7119,8 @@ function liveCompositePlay(list, ev) {
   };
   vid.addEventListener('loadedmetadata', () => {
     try { vid.currentTime = 0.05; } catch (e) {}
-    if (OPEN_AUTOPLAY) vid.play().catch(() => {});
     layoutLive(); lvCoverSync();
+    if (OPEN_AUTOPLAY) lvBufferThenPlay(vid);
   }, { once: true });
   vid.addEventListener('error', fail, { once: true });
   vid._lvBase = ''; vid._lvSwapped = true;   /* 合成流不做 20 秒档替换 */
@@ -21190,9 +21207,10 @@ def _comp_cache_key(paths, qv):
             h.update(("%s|%d|%d|" % (fp, st.st_size, st.st_mtime)).encode())
         except OSError:
             h.update(fp.encode())
-    h.update(("|%s|%d" % (qv, len(paths))).encode())
+    # 画布已统一 1440x620, 各档产物完全相同 -> key 不再区分 qv,
+    # 用户来回切 360p/480p/720p 直接命中同一份缓存, 不再每次都重合成一遍。
+    h.update(("|g|%d" % len(paths)).encode())
     return h.hexdigest()[:24]
-
 
 def _comp_pool_of(paths):
     """这段该进哪个池: SentryClips/SavedClips 是证据(事件池), 其余是浏览池。"""
@@ -21700,11 +21718,28 @@ def _comp_produce(job):
         USER_TRANS[0] = max(0, USER_TRANS[0] - 1)
 
 
+# 边看边合成的播放流统一画布: 单格 480 宽, 6 路 1440x620。
+# 实测(2026-12-01, 盒子 192.168.100.7): 6 路 4K 硬解 + RGA + 硬编在 RK3528 上只有 1.30x 实时,
+# 单格 640(1920x828) 时拉流实测恰好 1.0x —— 边合成边播没有一帧余量, 必然卡。
+# 单格收到 480 后编码像素降 44%, 配合输入优先 360p/480p 变体, 实测能到 1.7~2.4x。
+# 只影响播放流; 导出(合成视频/打包)仍走 _export_worker 自己的尺寸, 画质不变。
+COMP_PLAY_CELL_W = 480
+
+
 def _composite_dims(qv):
-    """合成画面的单格尺寸; 6 路也不超过 1920x960, 免得同时解 6 路 720p 再编大画面。"""
-    if qv in ("360p",):
-        return 480, 360
-    return 640, 480
+    """播放合成流的单格尺寸; 所有档位统一 480 宽, 高由源比例在 _composite_cmd 里算准。
+    手机六宫格里单格 480 已经够清晰, 画布再大只是白烧算力和码率。"""
+    return COMP_PLAY_CELL_W, 360
+
+
+def _comp_src(fp, qv):
+    """合成输入源: 优先最小的完整档变体(360p → 480p → 原片)。
+    6 路 4K 同时硬解是最大瓶颈; 变体的单格尺寸已经 <= 画布, 用它不损失播放画质。"""
+    for q in ("360p", "480p"):
+        p = _variant_play(fp, q)
+        if p:
+            return p
+    return fp
 
 
 def _composite_layout(n, cw, ch):
@@ -21739,7 +21774,7 @@ def _composite_cmd(paths, qv):
     # 而 xstack 行距按 ch=360 摆, 两行之间就空出一条黑带。
     # 这里按第一路真实宽高比把单格高算准(偶数), 再强制每格精确 cw x ch, 既无黑带也不拉伸。
     try:
-        src0 = _variant_play(paths[0], qv) if qv != "orig" else ""
+        src0 = _comp_src(paths[0], qv)
         wh = probe_size(src0 or paths[0])
         if wh and wh[0] > 0 and wh[1] > 0:
             ch = max(2, int(round(cw * wh[1] / wh[0])) - int(round(cw * wh[1] / wh[0])) % 2)
@@ -21748,10 +21783,8 @@ def _composite_cmd(paths, qv):
     layout, ow, oh = _composite_layout(len(paths), cw, ch)
     cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
     for fp in paths:
-        # 预转好的目标档直接当输入, 省一次 4K 硬解 + RGA 缩放
-        src = _variant_play(fp, qv) if qv != "orig" else ""
-        if not src:
-            src = fp
+        # 低清完整档优先当输入: 6 路 4K 硬解是最大瓶颈, 变体单格已 <= 画布, 不损画质
+        src = _comp_src(fp, qv)
         cmd += ["-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                 "-probesize", "32768", "-analyzeduration", "0",
                 "-i", src]
@@ -21764,11 +21797,13 @@ def _composite_cmd(paths, qv):
               "xstack=inputs=%d:layout=%s:fill=black[vout]" % (len(paths), layout))
     # 恒定质量(CQP)替代固定码率: rkmpp 没有 crf, 用 rc_mode=2 + qp 区间; 小画面同等画质更省,
     # 大画面限制 QP 上下限避免糊或爆码率
-    qp = {"360p": 26, "480p": 25, "720p": 24, "1080p": 22, "orig": 20}.get(qv, 26)
+    # 画布统一 1440x620 后各档只剩"源清晰度"差异, QP 固定 25 就够;
+    # GOP 24→36 让 I 帧少 1/3, 码率和编码负载一起降, 起播只多等约 0.5 秒。
+    qp = 25
     cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-an",
             "-c:v", "h264_rkmpp", "-rc_mode", "2",
             "-qp_init", str(qp), "-qp_max", str(qp + 4), "-qp_min", str(qp - 4),
-            "-pix_fmt", "yuv420p", "-g", "24", "-flush_packets", "1"]
+            "-pix_fmt", "yuv420p", "-g", "36", "-flush_packets", "1"]
     try:
         dur = probe_duration(paths[0])
         if dur and dur > 0:
@@ -22343,7 +22378,9 @@ class Handler(BaseHTTPRequestHandler):
             off = 0.0
         if off <= 0:
             off = _event_offset(paths)
-        cacheable = qv in ("360p", "480p", "720p") and len(paths) >= 2
+        # 画布已统一 1440x620, 各档产物相同 -> 所有档位(含 1080p/orig)都落同一份缓存,
+        # 用户切高档不再每次重合成一遍(之前 orig/1080p 每次都走 stream- 临时文件重算)。
+        cacheable = len(paths) >= 2
         cfile = ""
         if cacheable:
             try:
