@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.174"
+APP_VERSION = "3.2.178"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -15230,6 +15230,9 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
             except Exception:
                 continue
     if not src:
+        # 只查缓存(gen=False)时绝不能去镜像搬原片: 一次 78MB 要 8 秒, 列表一屏几十张直接卡死
+        if str(fp).startswith(IMG_URL) and not gen:
+            return None
         src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
     if not src:
         return None
@@ -18939,7 +18942,10 @@ def _run_transcode_cmd(cmd, cancel=None, timeout=900, env=None, priority=False):
         comp_busy = False
     if comp_busy and not priority:
         return None                # 六路合成在跑/排队: 后台补档同样全部让路
-    if not _archive_first_wait(cancel, min(600, timeout or 600)):
+    if priority:
+        # 用户点播正在等画面: 车机/缓存搬运最多等 2 秒, 读镜像 29MB/s 不会拖垮车机写入
+        _archive_first_wait(cancel, 2)
+    elif not _archive_first_wait(cancel, min(600, timeout or 600)):
         return None
     car = driving_writing()
     if car:
@@ -19224,14 +19230,21 @@ def _quick_first_play(src):
     不再把 ~240MB 原片发给远程(必卡)。超时/失败才回退原画, 短档后台继续建, 下次秒开。"""
     box = {}
 
+    # 已有预缓冲档直接顶上, 不用等转码
+    for q in ("360p", "480p"):
+        for sec in (30, 15, 10):
+            pp = _variant_play(src, q, sec) if sec else ""
+            if pp:
+                return pp, "%s_p%d" % (q, sec)
+
     def _mk():
         try:
-            box["p"] = get_variant(src, "360p", seconds=15)
+            box["p"] = get_variant(src, "360p", seconds=10, user_wait=True)
         except Exception:
             pass
     t = threading.Thread(target=_mk, daemon=True)
     t.start()
-    t.join(12)
+    t.join(15)
     qp = box.get("p")
     if qp and qp != src and os.path.isfile(qp):
         return qp, "360p_p15"
@@ -19540,25 +19553,27 @@ def prewarm_loop():
                 full_busy = any(k[2] == 0 for k in _VARIANT_JOBS)
             # USBGUARD 写入门禁已放开(用户要求): 车机写入时预缓冲照跑,
             # 读镜像走 5MB/s 让路档, 写入仍优先但不阻断派生生成
-            if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or full_busy
-                    or play_hold_active()):
+            if playing or full_busy or play_hold_active():
                 time.sleep(15)
                 continue
             with _PREWARM_PICK_LOCK:
                 # 分工: 优先通道只保 360p; 480p/720p/1080p 由空闲补档通道负责
                 # 两阶段但按 2:1 交替: 每做两个 30 秒预览就插一个全长档,
                 # 纯先铺预览会让"全长派生"永远排在几百个片段之后, 合成/导出一直命中不了
+                # 实测盒子 4K 硬解只有 ~2.8x: 每片 60s 全集要 21s, 6 片/分根本追不上。
+                # 改成先给每条新片 15 秒预览(5s/条), 4 条预览插 1 条全长:
+                # 4*5+21=41s < 60s, 才可能不欠账。
                 job = None
-                phase = "p30"
+                phase = "p15"
                 if "360p" in prewarm_qs():
-                    if int(PREWARM.get("p30_run") or 0) < 2:
-                        job = _preview_pick(["360p"], phase="p30")
+                    if int(PREWARM.get("p15_run") or 0) < 4:
+                        job = _preview_pick(["360p"], phase="p15")
                     if not job:
                         phase = "full"
                         job = _preview_pick(["360p"], phase="full")
                     if not job:
-                        phase = "p30"
-                        job = _preview_pick(["360p"], phase="p30")
+                        phase = "p15"
+                        job = _preview_pick(["360p"], phase="p15")
                 if job:
                     PREWARM_PENDING.add(job[1])
                     PREWARM["busy"] = True
@@ -19588,14 +19603,13 @@ def prewarm_loop():
                 while not cancel.is_set():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
-                    if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active()):
+                    if playing_now or play_hold_active():
                         cancel.set()
                         return
                     time.sleep(0.5)
 
             threading.Thread(target=_watch_play, daemon=True).start()
-            want_sec = 0 if phase == "full" else preview_seconds()
+            want_sec = 0 if phase == "full" else 15
             try:
                 get_variant(fp, qv, slot=False, seconds=want_sec, cancel=job_cancel)
                 if job_cancel.is_set():
@@ -19604,9 +19618,9 @@ def prewarm_loop():
                     PREWARM["done"] += 1
                     if phase == "full":
                         PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
-                        PREWARM["p30_run"] = 0
+                        PREWARM["p15_run"] = 0
                     else:
-                        PREWARM["p30_run"] = int(PREWARM.get("p30_run") or 0) + 1
+                        PREWARM["p15_run"] = int(PREWARM.get("p15_run") or 0) + 1
                     PREWARM["last"] = "%s/%s · %s · %s" % (
                         cat, name, qv, "全长" if phase == "full" else "%ds" % want_sec)
                     PREWARM["skip"].pop((fp, qv, phase), None)
@@ -19691,8 +19705,7 @@ def hw_fill_loop():
                 while not cancel.is_set():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
-                    if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active() or PREWARM.get("busy")):
+                    if playing_now or play_hold_active() or PREWARM.get("busy"):
                         cancel.set()
                         return
                     time.sleep(0.5)
@@ -24709,13 +24722,9 @@ class Handler(BaseHTTPRequestHandler):
             ss_t = max(0.0, min(float(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("t", ["1"])[0]), 3600.0))
         except ValueError:
             ss_t = 1.0
-        fast = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
-        if not fast and "-front.mp4" in fn.lower():
-            # 首图没有派生时, 只有在没人播放的空闲态才允许读原片现抽;
-            # 有人播放(尤其 6 路合成)时读原片会抢 U 盘带宽, 直接给 404 让位
-            with PLAYBACK_LOCK:
-                playing = bool(PLAYBACK_SESSIONS)
-            fast = (not playing) and (not play_hold_active())
+        # 只从派生档抽帧; 没有派生就给 404, 绝不在请求里读 78MB 原片
+        # (原片抽一帧要 15 秒, 列表一屏几十张缩略图会把页面拖死, 也抢车机写盘带宽)
+        fast = any(_variant_ready(fp, vq) for vq in ("360p", "240p", "480p"))
         out = thumb_file(fp, ss_t, gen=fast)
         if not out:
             self._send(404, b"no thumb")
