@@ -1,5 +1,5 @@
 {
-  "version": "3.2.184",
+  "version": "3.2.185",
   "date": "2026-12-01",
   "notes": [
     "取消独立「归档区」，缓存区统一落在 TSF_CACHE 根目录（不再有 archive 子目录）",
@@ -8,7 +8,7 @@
     "tesla-live 索引目录改为 cache/index，跟随新缓存区路径"
   ],
   "sha256": {
-    "sentry-viewer.py": "db9f3f81dfa65e76815acd1cfc1aa5c27e12d3368a761d95375cad33cd4f204d",
+    "sentry-viewer.py": "dba7bfd413e2fecc71cff0853ae258e1e0286fa4e9a8d8a40e711488103a731a",
     "tesla-live-sync.py": "a4a6aabeac55ed098d9502355f0e7a6d688c8167edaf45b52fba1b81e845263f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "wyL4NFbvfXPX1c3xvrUnJhRBnb2t9SEiR29YzOOu0qbBwF0gBZ1s0Cxxz9cjzSETemHKInta749FiP9YvJNDBg=="
+  "sig": "1wbICmn/jwTP2vylraSBCGwyIzRPTxK1uBFZABggkdq52R+bslIRV2KaPQviA0SJrWHWAcjWl8FLraMH0HzOCw=="
 }

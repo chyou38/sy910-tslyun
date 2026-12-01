@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.184"
+APP_VERSION = "3.2.185"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -4422,9 +4422,11 @@ function ovReloadCurrent() {
 function ovNoProgressRecover() {
   const curVs = ovVids();
   if (curVs[0] && curVs[0]._composite) {
-    compositeFallback = true;
-    try { toast('服务端合成 8 秒无画面, 已退回六路原生'); } catch (e) {}
-    ovBuildGrid(ovEv, ovClipIx);
+    /* 合成卡住只提示, 不替用户切回原生 */
+    ovBadge('合成 8 秒无画面, 可切六路原生', true,
+      () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+    try { toast('服务端合成 8 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
+    ovResetNoProg();
     return;
   }
   const next = ovSuggestQ(ovQ);
@@ -5051,11 +5053,12 @@ function ovBuildGrid(ev, ix) {
         if (isComp) {
           const cg = ovGen;
           setTimeout(() => {
-            if (cg !== ovGen || !vid.isConnected || !vid._composite) return;
+            if (cg !== ovGen || !vid.isConnected || !vid._composite || vid._compHinted) return;
             if (vid.readyState < 1 && !compositeFallback) {
-              compositeFallback = true;
-              try { toast('服务端合成 20 秒没有画面, 已退回六路原生'); } catch (e) {}
-              ovBuildGrid(ovEv, ovClipIx);
+              vid._compHinted = true;
+              ovBadge('合成 20 秒无画面, 可切六路原生', true,
+                () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+              try { toast('服务端合成 20 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
             }
           }, 20000);
         }
@@ -5508,10 +5511,11 @@ function ovBind() {
     const v = e.target;
     if (!v || v.tagName !== 'VIDEO') return;
     /* 合成流加载失败(503/编码挂了): 退回六路原生, 不让自愈反复重挂同一条坏流 */
-    if (v._composite && !compositeFallback) {
-      compositeFallback = true;
-      try { toast('服务端合成加载失败, 已退回六路原生'); } catch (err) {}
-      ovBuildGrid(ovEv, ovClipIx);
+    if (v._composite && !compositeFallback && !v._compHinted) {
+      v._compHinted = true;
+      ovBadge('合成加载失败, 可切六路原生', true,
+        () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+      try { toast('服务端合成加载失败, 建议手动切回六路原生'); } catch (err) {}
       return;
     }
     if (ovQ === '1080p' && (v.src || '').indexOf('q=1080p') >= 0) {
@@ -6636,11 +6640,10 @@ function renderClip() {
     if (vid._composite) {
       const cg = compositeGen;
       setTimeout(() => {
-        if (cg !== compositeGen || !vid.isConnected || !vid._composite) return;
+        if (cg !== compositeGen || !vid.isConnected || !vid._composite || vid._compHinted) return;
         if (vid.readyState < 1 && !compositeFallback) {
-          compositeFallback = true;
-          try { toast('服务端合成 20 秒没有画面, 已退回六路原生'); } catch (e) {}
-          renderClip();
+          vid._compHinted = true;
+          try { toast('服务端合成 20 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
         }
       }, 20000);
     }
@@ -6652,10 +6655,9 @@ function renderClip() {
     vid.addEventListener('loadeddata', clDone);
     vid.addEventListener('playing', clDone);
     vid.addEventListener('error', () => {
-      if (vid._composite && !compositeFallback) {
-        compositeFallback = true;
-        try { toast('服务端合成失败, 已退回六路原生'); } catch (e) {}
-        renderClip();
+      if (vid._composite && !compositeFallback && !vid._compHinted) {
+        vid._compHinted = true;
+        try { toast('服务端合成加载失败, 建议手动切回六路原生'); } catch (e) {}
         return;
       }
       cl.className = 'cload err';
@@ -7252,9 +7254,10 @@ function liveCompositePlay(list, ev) {
   const fail = () => {
     if (failed) return;
     failed = true;
-    liveCompFallback = true;
-    try { toast('全景合成无画面, 已退回六路原生'); } catch (e) {}
-    if (liveEv) renderLive(liveEv);
+    /* 全景合成卡住只提示, 不自动退回原生; 用户自己点"六路全景/原生"切换 */
+    try { toast('全景合成无画面, 建议手动切到六路原生'); } catch (e) {}
+    const b = document.getElementById('lv-q');
+    if (b) b.textContent = '合成无画面';
   };
   vid.addEventListener('loadedmetadata', () => {
     try { vid.currentTime = 0.05; } catch (e) {}
@@ -8224,9 +8227,8 @@ function setQualityFallback(q, n) {
 }
 function mainNoProgRecover(vs) {
   if (vs[0] && vs[0]._composite) {
-    compositeFallback = true;
-    try { toast('服务端合成 8 秒无画面, 已退回六路原生'); } catch (e) {}
-    renderClip();
+    try { toast('服务端合成 8 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
+    mainNoProgAt = Date.now();
     return;
   }
   const n = vs.length, next = mainNextQ(n);
