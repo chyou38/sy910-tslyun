@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.178"
+APP_VERSION = "3.2.179"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -22792,8 +22792,19 @@ def _composite_cmd(paths, qv, tail=0.0):
     cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "warning", "-y"]
     for fp in paths:
         # 低清完整档优先当输入: 6 路 4K 硬解是最大瓶颈, 变体单格已 <= 画布, 不损画质。
-        # 但只要"末尾"时一律退回原片: preview 短档只有前 30 秒, 拿它算末尾会定位到片段中段。
-        src = fp if (tail and float(tail) > 0) else _comp_src(fp, qv)
+        # 末尾(tail)以前一律退回原片, 因为 preview 短档只有前 30 秒; 但"全长"派生是完整时长,
+        # 末尾 seek 没问题 —— 6 路原画时仍用全长 360p/480p, 否则就是 6 个 4K 解码器一起抢 VPU。
+        if tail and float(tail) > 0:
+            full = ""
+            if len(paths) >= 4:
+                for q in ("480p", "360p"):
+                    vp = _variant_path(fp, q)
+                    if vp and _variant_ready(fp, q):
+                        full = vp
+                        break
+            src = full or fp
+        else:
+            src = _comp_src(fp, qv)
         ss = 0.0
         if tail and float(tail) > 0:
             try:
