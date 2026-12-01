@@ -1,10 +1,10 @@
 #!/bin/sh
-# storage-init.sh - 整块 USB 硬盘重新分区, 按比例创建虚拟U盘与归档区
-# 参数: 磁盘设备(如 /dev/sda) 虚拟U盘GB 归档区GB; 调用前网页已做 USB 磁盘与序列号确认
+# storage-init.sh - 整块 USB 硬盘重新分区, 按比例创建虚拟U盘与缓存区(两块盘)
+# 参数: 磁盘设备(如 /dev/sda) 虚拟U盘GB 缓存区GB; 调用前网页已做 USB 磁盘与序列号确认
 set -e
 DEV="$1"
 SIZE_GB="$2"
-ARCHIVE_GB="$3"
+CACHE_GB="$3"
 MNT=/mnt/tsf-storage
 DATA=$MNT/tsf-data
 CONF=/etc/tesla-sentry.conf
@@ -13,15 +13,15 @@ TSF_STATE_DIR=${TSF_STATE_DIR:-/etc/.tsf-state}
 
 [ -b "$DEV" ] || { echo "不是块设备: $DEV" >&2; exit 1; }
 [ "$SIZE_GB" -ge 4 ] 2>/dev/null || { echo "虚拟U盘容量无效" >&2; exit 1; }
-[ "$ARCHIVE_GB" -ge 4 ] 2>/dev/null || { echo "归档区容量无效 (至少 4G)" >&2; exit 1; }
-# 不信任调用方传进来的数字: 现读整盘容量, 虚拟盘+归档区超过实际容量就拒绝,
+[ "$CACHE_GB" -ge 4 ] 2>/dev/null || { echo "缓存区容量无效 (至少 4G)" >&2; exit 1; }
+# 不信任调用方传进来的数字: 现读整盘容量, 虚拟盘+缓存区超过实际容量就拒绝,
 # 否则 sfdisk/mkfs 之后 prepare-teslacam 会写爆整盘或直接失败在半路。
 DISK_BYTES=$(blockdev --getsize64 "$DEV" 2>/dev/null || true)
 [ -n "$DISK_BYTES" ] && [ "$DISK_BYTES" -gt 0 ] 2>/dev/null || { echo "读取整盘容量失败: $DEV" >&2; exit 1; }
 DISK_GB=$((DISK_BYTES / 1073741824))
-WANT_GB=$((SIZE_GB + ARCHIVE_GB))
+WANT_GB=$((SIZE_GB + CACHE_GB))
 [ "$WANT_GB" -le "$DISK_GB" ] || {
-    echo "虚拟盘 ${SIZE_GB}G + 归档区 ${ARCHIVE_GB}G = ${WANT_GB}G 超出整盘容量 ${DISK_GB}G" >&2
+    echo "虚拟盘 ${SIZE_GB}G + 缓存区 ${CACHE_GB}G = ${WANT_GB}G 超出整盘容量 ${DISK_GB}G" >&2
     exit 1
 }
 if [ "$SIZE_GB" -gt 128 ] && ! command -v mkfs.exfat >/dev/null 2>&1; then
@@ -104,18 +104,19 @@ systemctl daemon-reload
 mkdir -p "$MNT"
 mount "$PART" "$MNT"
 
-mkdir -p "$DATA/archive/SentryClips" "$DATA/archive/SavedClips" "$DATA/archive/RecentClips" \
-         "$DATA/archive/.skins" "$DATA/archive/boombox-queue" "$DATA/archive/boombox-done" \
-         "$DATA/archive/files" "$DATA/cache/thumbs" "$DATA/cache/tel-cache" \
-         "$DATA/cache/preview-cache" "$DATA/cache/res-cache"
+mkdir -p "$DATA/cache/clips" "$DATA/cache/index" "$DATA/cache/thumbs" "$DATA/cache/tel-cache" \
+         "$DATA/cache/preview-cache" "$DATA/cache/res-cache" \
+         "$DATA/cache/archive/SentryClips" "$DATA/cache/archive/SavedClips" "$DATA/cache/archive/RecentClips" \
+         "$DATA/cache/archive/.skins" "$DATA/cache/archive/boombox-queue" "$DATA/cache/archive/boombox-done" \
+         "$DATA/cache/archive/files"
 
 sh "$TSF_DIR/prepare-teslacam.sh" "$DATA/teslacam.img" "$SIZE_GB" "$TSF_DIR/mkexfat.py"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
 grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
 
 systemctl restart tesla-gadget.service tesla-live.service
 # 成功: 丢弃快照, 让新配置成为基线; 之后 cleanup 不再回滚。
 tsf_state_commit "$TSF_STATE_DIR"
 TSF_COMMITTED=1
-echo "initialized $SIZE_GB $ARCHIVE_GB"
+echo "initialized $SIZE_GB $CACHE_GB"

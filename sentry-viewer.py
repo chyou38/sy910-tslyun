@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.122"
+APP_VERSION = "3.2.123"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2927,17 +2927,17 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
           <span id="alloc-size-max" class="storage-meta"></span>
         </div>
         <div id="alloc-calc" class="hint storage-calc"></div>
-        <button class="storage-init" onclick="storageInit()">格式化并创建虚拟U盘</button>
+        <button class="storage-init" onclick="storageInit()">格式化并创建两块盘（虚拟U盘 + 缓存区）</button>
       </div>
       </div>
     </div>
-    <div id="arch-hint" class="hint" style="display:none">归档区：视频副本与文件中转，存外接盘。</div>
+    <div id="arch-hint" class="hint" style="display:none">缓存区：派生视频、缩略图与预缓冲，存外接盘。</div>
     <div class="pwwrap" id="pwwrap" style="display:none">
       <div class="storrow"><span class="storlab">系统盘（eMMC）占用</span><span class="storval" id="pwsys">读取中…</span></div>
       <div class="storbar"><i id="pwsysbar"></i></div>
       <div class="storrow"><span class="storlab">预缓冲占用（15G 额度）</span><span class="storval" id="pwcach">读取中…</span></div>
       <div class="storbar"><i id="pwcachbar"></i></div>
-      <div class="storrow"><span class="storlab">归档区占用</span><span class="storval" id="pwarc">读取中…</span></div>
+      <div class="storrow"><span class="storlab">缓存区占用</span><span class="storval" id="pwarc">读取中…</span></div>
       <div class="storbar"><i id="pwarcbar"></i></div>
       <div class="storrow"><span class="storlab">fMP4 缓存（事件 6G · 浏览 2G）</span><span class="storval" id="pwfm4">读取中…</span></div>
       <div class="storbar"><i id="pwfm4bar"></i></div>
@@ -3263,7 +3263,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
         <div class="storrow"><span class="storlab">虚拟U盘</span><span class="storval" id="storvusb"></span></div>
         <div class="storbar"><i id="storvusbbar"></i></div>
         <div class="storextra" id="storextra">
-          <div class="storrow"><span class="storlab">归档区</span><span class="storval" id="storarc"></span></div>
+          <div class="storrow"><span class="storlab">缓存区</span><span class="storval" id="storarc"></span></div>
           <div class="storbar"><i id="storarcbar"></i></div>
           <div class="storrow"><span class="storlab">总占用</span><span class="storval" id="stortot"></span></div>
           <div class="storbar"><i id="stortotbar"></i></div>
@@ -5819,7 +5819,7 @@ async function refreshLive() {
     if (document.getElementById('muarc')) tset('muarc', dk.arc_used, arcTot, 'muarcbar');
     if (document.getElementById('mutot')) tset('mutot', dk.disk_used, dk.disk_total, 'mutotbar');
     const ia = document.getElementById('storarc');
-    if (ia) ia.title = t('归档已用 / 分配额度；物理盘容量与剩余空间请看总占用');
+    if (ia) ia.title = t('缓存区已用 / 分配额度；物理盘容量与剩余空间请看总占用');
     // 总占用: 整盘已用 / 整盘容量 (三行统一按 storColor 的占用比例取色)
     tset('stortot', dk.disk_used, dk.disk_total, 'stortotbar');
     // 系统状态 (同一折叠区): 三等分指标格, 标签在上/数值在下; 温度异常时染色
@@ -13559,9 +13559,9 @@ def storage_init(device, percent, confirm, size_g=None):
             virtual_gb = int(total * percent / 100 // gib)
     except (TypeError, ValueError):
         return False, "虚拟U盘容量无效"
-    archive_gb = total_gb - virtual_gb
-    if virtual_gb < 4 or archive_gb < 4:
-        return False, "虚拟U盘与归档区各需 4G 以上 (整块盘 %dG, 虚拟盘最多 %dG)" % (total_gb, total_gb - 4)
+    cache_gb = total_gb - virtual_gb
+    if virtual_gb < 4 or cache_gb < 4:
+        return False, "虚拟U盘与缓存区各需 4G 以上 (整块盘 %dG, 虚拟盘最多 %dG)" % (total_gb, total_gb - 4)
     if virtual_gb > total_gb - 4:
         return False, "虚拟U盘容量超出范围 (最多 %dG)" % (total_gb - 4)
     try:
@@ -13570,11 +13570,11 @@ def storage_init(device, percent, confirm, size_g=None):
             return False, "初始化正在进行中, 请查看进度条"
         open(INIT_PROGRESS, "w").write("1|开始初始化")
         _init_log = open(INIT_LOG, "w")
-        _init_proc = subprocess.Popen(["sh", STORAGE_INIT_SCRIPT, device, str(virtual_gb), str(archive_gb)],
+        _init_proc = subprocess.Popen(["sh", STORAGE_INIT_SCRIPT, device, str(virtual_gb), str(cache_gb)],
                                       stdout=_init_log, stderr=subprocess.STDOUT)
     except Exception as e:
         return False, str(e)
-    return True, "initialized:%d:%d" % (virtual_gb, archive_gb)
+    return True, "initialized:%d:%d" % (virtual_gb, cache_gb)
 
 
 INIT_PROGRESS = "/tmp/tsf-init.progress"
@@ -14320,6 +14320,7 @@ def _proc_running(needle):
 
 
 _ARC_SIZE_CACHE = {"t": 0.0, "v": 0}
+_CACHE_SIZE_CACHE = {"t": 0.0, "v": 0}
 
 _BITCOUNT = bytes(bin(i).count("1") for i in range(256))
 _IMG_USED_CACHE = {"t": 0.0, "path": "", "v": None}
@@ -14420,6 +14421,18 @@ def archive_size(force=False):
         return _ARC_SIZE_CACHE["v"]
     sz = _dir_size(ARCHIVE) if os.path.isdir(ARCHIVE) else 0
     _ARC_SIZE_CACHE.update(t=now, v=sz)
+    return sz
+
+
+def cache_size(force=False):
+    """缓存区实际占用: 派生视频+缩略图+预缓冲 (+过渡期原始副本)。
+    与 archive_size 同样做 120 秒缓存, 存储卡每 10 秒轮询不吃满 IO。"""
+    root = os.environ.get("TSF_CACHE", "/cache")
+    now = time.time()
+    if not force and _CACHE_SIZE_CACHE["t"] and now - _CACHE_SIZE_CACHE["t"] < 120:
+        return _CACHE_SIZE_CACHE["v"]
+    sz = _dir_size(root) if os.path.isdir(root) else 0
+    _CACHE_SIZE_CACHE.update(t=now, v=sz)
     return sz
 
 
@@ -14609,7 +14622,7 @@ def disk_usage():
             pass
     if d["img_used"] is None:
         d["img_used"] = _exfat_used(IMG)
-    d["arc_used"] = archive_size()
+    d["arc_used"] = cache_size()
     # 整盘 = 镜像文件所在分区 (镜像和归档同一块盘)
     d["disk_total"] = d["disk_used"] = d["disk_free"] = 0
     for p in (os.path.dirname(IMG) or "/", ARCHIVE):

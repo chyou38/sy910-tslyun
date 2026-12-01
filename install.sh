@@ -3,7 +3,7 @@
 # 用法: sudo ./install.sh [选项]
 #   --size GB        可选: 安装时预先创建虚拟U盘镜像; 不填则装完后到网页选择硬盘创建
 #   --port PORT      网页端口, 默认 80
-#   --archive DIR    归档区路径, 默认 /archive; 单盘建议 /mnt/tsf-storage/tsf-data/archive
+#   --archive DIR    归档目录, 默认 <cache>/archive; 单盘建议 /mnt/tsf-storage/tsf-data/cache/archive
 #   --cache DIR      缓存目录, 默认 <安装目录>/cache; 单盘建议 /mnt/tsf-storage/tsf-data/cache
 #   --dir DIR        安装目录, 默认 /opt/tesla-sentry
 #   --mdns NAME      mDNS 主机名 (默认 tsl, 即 http://tsl.local)
@@ -12,7 +12,7 @@ set -e
 
 SIZE_GB=
 PORT=80
-ARCHIVE=/archive
+ARCHIVE=
 TSF_DIR=/opt/tesla-sentry
 CACHE_DIR=
 MDNS_NAME=tsl
@@ -31,6 +31,8 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$CACHE_DIR" ] || CACHE_DIR="$TSF_DIR/cache"
+# 两块盘结构: 归档目录默认落在缓存区内 (cache/archive), 与虚拟U盘镜像同盘不同区
+[ -n "$ARCHIVE" ] || ARCHIVE="$CACHE_DIR/archive"
 # 作品库 (合成/导出成品, 网页「我的作品」): 默认和归档同盘; 归档不在数据盘时放安装目录
 case "$ARCHIVE" in
     /mnt/tsf-storage/*) LIB_DIR="$(dirname "$ARCHIVE")/exports" ;;

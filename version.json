@@ -1,12 +1,13 @@
 {
-  "version": "3.2.122",
+  "version": "3.2.123",
   "date": "2026-12-01",
   "notes": [
-    "自愈狗: 介质弹出遇到 EBUSY(LUN 被车机占用)时自动降级为 UDC 解绑/重绑完整重枚举",
-    "实测 12:35 自动触发一次 silent 20s -> media cycle, 车机随即恢复写入"
+    "存储结构改为两块盘: 虚拟U盘(镜像) + 缓存区(目录), 格式化一次同时创建两块",
+    "归档目录并入缓存区(cache/archive), 页面存储卡显示改为缓存区占用",
+    "初始化/换盘脚本同步两区结构: cache/{clips,index,thumbs,tel-cache,preview-cache,res-cache}"
   ],
   "sha256": {
-    "sentry-viewer.py": "3c4b97745a894e090796c1bc7e38fcfd43aaee1ec833c170f21426372ec09ac9",
+    "sentry-viewer.py": "66c59a920b300d476046fa2d26d5fe7716207f5987d37bad3dc78c7f267d3bb1",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -25,5 +26,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "ef+8eCXauYdxESnsIrKMMAEm+upYWxs1yLTE1w0ABDkxGYufpZzJLYBN10s8/Bq7vtFf1sSaSEiF81eWukbaAQ=="
+  "sig": "sXKFJYwn1+Gb7v//whSmZt80eHT1GqCNQNyfQ+qokmDt9A/3poXUUmIX2Mf3vWCu/vvLCvOyNE4+2dnjdXL4CA=="
 }

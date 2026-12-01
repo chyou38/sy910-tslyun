@@ -1,5 +1,5 @@
 #!/bin/sh
-# storage-use.sh - 把 TSL Sentry 的镜像/归档/缓存切换到指定 USB 分区
+# storage-use.sh - 把 TSL Sentry 的虚拟U盘/缓存区切换到指定 USB 分区
 # 由 sentry-viewer.py 调用; 调用前已校验目标为 USB 分区且为 ext4
 set -e
 DEV="$1"
@@ -85,7 +85,7 @@ if [ "$ADOPT" -eq 0 ]; then
     # 每步都通过 safe_move: 失败时 cleanup 逆序搬回。
     safe_move "$IMG" "$NEW/tsf-data/teslacam.img"
     if [ -d "$ARCHIVE" ]; then
-        safe_move "$ARCHIVE" "$NEW/tsf-data/archive"
+        safe_move "$ARCHIVE" "$NEW/tsf-data/cache/archive"
     fi
     if [ -d "$CACHE" ]; then
         safe_move "$CACHE" "$NEW/tsf-data/cache"
@@ -98,13 +98,14 @@ if [ "$ADOPT" -eq 0 ]; then
     fi
 fi
 
-mkdir -p "$NEW/tsf-data/archive/SentryClips" "$NEW/tsf-data/archive/SavedClips" \
-         "$NEW/tsf-data/archive/RecentClips" "$NEW/tsf-data/archive/.skins" \
-         "$NEW/tsf-data/archive/boombox-queue" "$NEW/tsf-data/archive/boombox-done" \
-         "$NEW/tsf-data/archive/files" "$NEW/tsf-data/cache/thumbs" "$NEW/tsf-data/cache/tel-cache" \
-         "$NEW/tsf-data/cache/preview-cache" "$NEW/tsf-data/cache/res-cache"
+mkdir -p "$NEW/tsf-data/cache/clips" "$NEW/tsf-data/cache/index" "$NEW/tsf-data/cache/thumbs" \
+         "$NEW/tsf-data/cache/tel-cache" "$NEW/tsf-data/cache/preview-cache" "$NEW/tsf-data/cache/res-cache" \
+         "$NEW/tsf-data/cache/archive/SentryClips" "$NEW/tsf-data/cache/archive/SavedClips" \
+         "$NEW/tsf-data/cache/archive/RecentClips" "$NEW/tsf-data/cache/archive/.skins" \
+         "$NEW/tsf-data/cache/archive/boombox-queue" "$NEW/tsf-data/cache/archive/boombox-done" \
+         "$NEW/tsf-data/cache/archive/files"
 
-sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
+sed -i "s|^TSF_IMG=.*|TSF_IMG=$DATA/teslacam.img|; s|^TSF_ARCHIVE=.*|TSF_ARCHIVE=$DATA/cache/archive|; s|^TSF_CACHE=.*|TSF_CACHE=$DATA/cache|; s|^TSF_PREVIEW_CACHE=.*|TSF_PREVIEW_CACHE=$DATA/cache/preview-cache|" "$CONF"
 grep -q '^TSF_PREVIEW_CACHE=' "$CONF" || echo "TSF_PREVIEW_CACHE=$DATA/cache/preview-cache" >> "$CONF"
 
 umount "$NEW"
