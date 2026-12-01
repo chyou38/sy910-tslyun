@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.170"
+APP_VERSION = "3.2.172"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -10661,9 +10661,10 @@ def amap_enrich(meta):
 
 
 def list_events(force=False):
-    """缓存事件列表; 45 秒缓存 + 后台 30 秒保温, 页面刷新不再等 5.8 秒冷建。"""
+    """事件列表缓存: 有旧结果就直接给(最多容忍 5 分钟), 重建只放后台做。
+    镜像 stat 在 I/O 忙时能慢到几十秒, 绝不能让页面请求去等它。"""
     now = time.time()
-    if not force and _EVENTS_CACHE["v"] is not None and now - _EVENTS_CACHE["t"] < 45:
+    if not force and _EVENTS_CACHE["v"] is not None and now - _EVENTS_CACHE["t"] < 300:
         return _EVENTS_CACHE["v"]
     out = {}
     clips = _clips_index()
@@ -14879,10 +14880,16 @@ class _CarTranGate:
         self.perf = perf
         self.cond = threading.Condition()
         self.active = 0
+    def _limit(self):
+        # 有人播放(尤其 6 路合成)时, 后台转码只留 1 路, 其余让给播放和车机写盘
+        if PLAYBACK_SESSIONS:
+            return 1
+        return self.perf if drive_perf() else self.normal
+
     def acquire(self, timeout=1):
         end = time.time() + timeout
         with self.cond:
-            while self.active >= (self.perf if drive_perf() else self.normal):
+            while self.active >= self._limit():
                 rem = end - time.time()
                 if rem <= 0:
                     return False
@@ -20109,8 +20116,8 @@ def _thumb_pick():
             fast_src = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
         except Exception:
             fast_src = False
-        if not fast_src and car_writing_hard():
-            continue        # 车机正在写 U 盘时只补小派生能出的图, 不去读原片抢带宽
+        if not fast_src:
+            continue        # 只补小派生能出的图; 读原片抽帧抢 U 盘带宽会拖卡播放, 一律不在后台做
         p = thumb_cache_path(fp, 1.0)
         if not p:
             continue
@@ -20123,12 +20130,43 @@ def _thumb_pick():
     return None
 
 
+_STAGE_PRUNE = {"t": 0.0}
+
+
+def stage_prune(ttl=900):
+    """清掉中转区过期原片; 正在播的 ffmpeg 持有 fd, unlink 不会打断它。"""
+    now = time.time()
+    try:
+        for old in os.listdir(STAGE_DIR):
+            op = os.path.join(STAGE_DIR, old)
+            try:
+                if os.path.isfile(op) and now - os.path.getmtime(op) > ttl:
+                    os.unlink(op)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def events_warm_loop():
-    """后台保温事件列表: 页面刷新直接吃缓存, 不用等 5.8 秒冷建。"""
+    """后台保温事件列表: 索引有变化或缓存超过 2 分钟才重建; 有人播放时完全不扫镜像。"""
     time.sleep(10)
+    last_sig = None
     while True:
         try:
-            list_events(force=True)
+            with PLAYBACK_LOCK:
+                playing = bool(PLAYBACK_SESSIONS)
+            if playing:
+                time.sleep(20)
+                continue
+            try:
+                sig = os.stat(os.path.join(INDEX_DIR, "clips.json")).st_mtime
+            except OSError:
+                sig = 0
+            age = time.time() - float(_EVENTS_CACHE.get("t") or 0)
+            if sig != last_sig or age > 120 or _EVENTS_CACHE["v"] is None:
+                list_events(force=True)
+                last_sig = sig
         except Exception as ex:
             print("[EVENTS] 保温异常: %s" % str(ex)[:200], flush=True)
         time.sleep(30)
@@ -20138,12 +20176,20 @@ def thumb_prewarm_loop():
     """空闲时把缓存视频的列表封面逐个预生成, 前端进列表不再一张张现抽帧转圈。
     有人播放时让位; 抽帧只是单帧硬解(约 0.1-0.3s), 不再因为后台预缓冲在转而整段让位
     —— 旧版只要 _VARIANT_JOBS 非空就停, 结果预缓冲长期占着, 626 个片段只出 2 张图。"""
+    try:
+        stage_prune(900)
+        _STAGE_PRUNE["t"] = time.time()
+    except Exception:
+        pass
     time.sleep(30)
     while True:
         try:
             if not storage_ready():
                 time.sleep(30)
                 continue
+            if time.time() - _STAGE_PRUNE["t"] > 60:
+                stage_prune(900)
+                _STAGE_PRUNE["t"] = time.time()
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
             if playing or play_hold_active():
@@ -22502,10 +22548,10 @@ def _materialize(url):
     try:
         os.makedirs(STAGE_DIR, exist_ok=True)
         now = time.time()
-        for old in os.listdir(STAGE_DIR):   # 中转片 1 小时过期, 导出 6 路也不积压
+        for old in os.listdir(STAGE_DIR):   # 中转片 15 分钟过期: 6 路合成一次就要占 240MB, 积压会拖慢读盘
             op = os.path.join(STAGE_DIR, old)
             try:
-                if os.path.isfile(op) and now - os.path.getmtime(op) > 3600:
+                if os.path.isfile(op) and now - os.path.getmtime(op) > 900:
                     os.unlink(op)
             except OSError:
                 pass
@@ -24607,16 +24653,13 @@ class Handler(BaseHTTPRequestHandler):
             ss_t = max(0.0, min(float(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("t", ["1"])[0]), 3600.0))
         except ValueError:
             ss_t = 1.0
-        fast = "-front.mp4" in fn.lower()
-        if not fast:
-            # 非首图只有已经转好小派生时才现抽, 否则等后台补, 不让列表为一张图等 19 秒
-            for qv in ("360p", "240p"):
-                try:
-                    if _variant_ready(fp, qv):
-                        fast = True
-                        break
-                except Exception:
-                    continue
+        fast = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
+        if not fast and "-front.mp4" in fn.lower():
+            # 首图没有派生时, 只有在没人播放的空闲态才允许读原片现抽;
+            # 有人播放(尤其 6 路合成)时读原片会抢 U 盘带宽, 直接给 404 让位
+            with PLAYBACK_LOCK:
+                playing = bool(PLAYBACK_SESSIONS)
+            fast = (not playing) and (not play_hold_active())
         out = thumb_file(fp, ss_t, gen=fast)
         if not out:
             self._send(404, b"no thumb")
