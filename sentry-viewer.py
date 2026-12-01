@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.181"
+APP_VERSION = "3.2.182"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -3642,16 +3642,10 @@ let curQ = localStorage.getItem(Q_STORE_KEY) || (qMode === 'auto' ? Q_MODE_DEFAU
 if (!Q_LIST.some(x => x[0] === curQ)) { curQ = isLanNet ? 'orig' : '360p'; localStorage.setItem(Q_STORE_KEY, curQ); }
 /* 档位默认按用户选择走; 只有 8 秒无进度才自动降档, 不预先偷降 */
 let multiMode = false;
-/* 多路同播硬限档: 3 路及以上时, 原画/1080p 一律压到 720p 播 ——
-   6 路 2896x1876 或 6 路 1440x932 同时解码, 手机浏览器会直接卡死, 上行也被打满;
-   单路仍按用户选择走(原画/1080p 都可以)。这是解码能力限制, 所以手动锁定 qMode 也照样压。 */
+/* 用户拍板: 不再硬限多路档位。有派生就用派生, 没有派生服务端回原画;
+   六路原画能不能播由客户端解码能力和链路决定, 不再由前端一棍子压到 360p。 */
 function effQ(n) {
-  n = (n == null) ? document.querySelectorAll('#vgrid video').length : n;
-  /* 六路原生固定 360p: 手机同时硬解 6 条 720p/4K 会触发解码器排队,
-     WiFi 也要同时扛 6 份大码流; 360p 预缓冲/完整档是当前 SY910 实测最稳的合体档。 */
-  if (n >= 5) return '360p';
-  if (n >= 3 && (curQ === 'orig' || curQ === '1080p')) return '720p';
-  return curQ;
+  return curQ || (isLanNet ? 'orig' : '360p');
 }
 /* 当前访问走的是哪条链路: 本机 / 局域网 / 远程(Tailscale) / 远程 */
 function netKind() {
@@ -4919,6 +4913,11 @@ function ovCoverSix(cov, vids) {
 function ovBuildGrid(ev, ix) {
   const g = document.getElementById('ovgrid');
   if (!g) return;
+  /* 换段前先断掉上一批 6 条 Range 请求: HTTP/1.1 同域只有 6 条连接,
+     不断开的话新片段请求会排在旧连接后面, 表现为点了要等好几秒才动 */
+  [...g.querySelectorAll('video')].forEach(v => {
+    try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {}
+  });
   ovClipIx = ix || 0;
   ovResetNoProg(); ovLastDowngradeAt = 0; ovNoProgReloads = 0; ovNoFrameHinted = false;
   const nativeVids = ovPickVids(ev, ix);
@@ -5037,7 +5036,7 @@ function ovBuildGrid(ev, ix) {
       vid._nativeN = isComp ? (+v._nativeN || 0) : 0;
       vid._hasFrame = false;   /* 换段/换源后重新等首帧, 出过画面才停帧 */
       vid._srcAt = Date.now(); vid._retryN = 0; vid._pendingAt = null;
-      const src = isComp ? (v.url + '&q=' + ovQ)
+      const src = isComp ? (v.url + '&q=' + compositeQ(+v._nativeN || 0))
         : (v.url + (v.url.indexOf('?') >= 0 ? '&' : '?') + 'q=' + ovQ + '&preview=' + PREV_SEC);
       if (vid.getAttribute('src') !== src) {
         try { vid.pause(); } catch (e) {}
@@ -8405,17 +8404,24 @@ function tick() {
        把正在播的连接全顶掉(实测客户端连续 BrokenPipe), 多路仍按播到 14 秒再切。 */
     else if (t >= 3 && vs.length === 1) switchPreviewVideos(null);
   }
+  /* 绝对时间对齐: 以主轨"录制起点 + currentTime"推算绝对时刻, 再反算每路应到的位置;
+     六路文件名里的起始时间可能差几百毫秒, 按各自 currentTime 对齐会永久错位。 */
+  const masterStart = camEpochMs(main._base || main.currentSrc || main.src);
   vs.forEach((v, i) => {
     if (i && v.paused && !vs[0].paused && !v.ended) {
       if (v.readyState >= 2) tryPlay(v);   // 还在缓冲(waiting)的视频不要反复强拉, 会卡
       return;
     }
     if (vs[0].paused || v.paused || v.ended) return;
-    const d = v.currentTime - t;
-    if (Math.abs(d) > 1.2) { v.currentTime = t; }              // 大漂移才硬seek
-    else if (Math.abs(d) > 0.05) {                             // 小漂移: 微调倍速平滑收敛, 不跳帧不抽搐
-      const m = Math.min(1.12, Math.max(0.88, 1 - d / 2));
-      v.playbackRate = baseRate * m;
+    const vStart = camEpochMs(v._base || v.currentSrc || v.src);
+    const desired = (masterStart && vStart)
+      ? Math.max(0, (masterStart + t * 1000 - vStart) / 1000) : t;
+    const d = v.currentTime - desired;
+    if (Math.abs(d) > 1.25 && v.readyState >= 2 && camBufferedAt(v, desired)) {
+      v.currentTime = desired;                                  // 大漂移且目标已缓冲才硬 seek
+      v.playbackRate = baseRate;
+    } else if (Math.abs(d) > 0.15) {                            // 0.15~1.25s: ±3% 倍速平滑收敛
+      v.playbackRate = baseRate * (d > 0 ? 0.97 : 1.03);
     } else if (v.playbackRate !== baseRate) {
       v.playbackRate = baseRate;
     }
@@ -8438,6 +8444,19 @@ function tick() {
     const allDone = vs.every(v => v.ended || (isFinite(v.duration) && v.duration > 0 && v.currentTime >= v.duration - 0.05));
     if (allDone && !vs.some(v => v.loop)) tripMaybeNext();
   }
+}
+function camEpochMs(u) {
+  const m = String(u || '').match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
+  if (!m) return 0;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+}
+function camBufferedAt(v, time) {
+  try {
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (time >= v.buffered.start(i) + 0.05 && time <= v.buffered.end(i) - 0.05) return true;
+    }
+  } catch (e) {}
+  return false;
 }
 function fmtSec(x) {
   x = Math.max(0, Math.floor(x || 0));
@@ -14312,13 +14331,18 @@ def serve_file(self, fp, head_only=False, inline=False):
     with open(fp, "rb") as f:
         f.seek(start)
         remain = length
+        # 弱网慢客户端: 单次写超过 10 秒就断开, 不让一个 2G 手机把服务线程卡死几十秒
+        try:
+            self.connection.settimeout(10)
+        except OSError:
+            pass
         while remain > 0:
             chunk = f.read(min(65536, remain))
             if not chunk:
                 break
             try:
                 self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, OSError, TimeoutError):
                 return
             remain -= len(chunk)
 
