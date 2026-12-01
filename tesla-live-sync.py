@@ -334,7 +334,9 @@ def write_clips_index(keys, cats=None):
     否则哨兵优先通道扫不到 SentryClips 就会把整份清单清空, 网页列表闪烁。"""
     try:
         os.makedirs(INDEX_DIR, exist_ok=True)
-        merged = set(keys)
+        # 索引只收视频片段: 目录里的 event.json / thumb.png 混进来会被网页侧当片段挑去转码,
+        # 物化出来不是 mp4, ffprobe 直接报 moov atom not found, 预缓冲白转一轮
+        merged = {k for k in set(keys) if isinstance(k, str) and k.lower().endswith(".mp4")}
         if cats:
             old = []
             try:
@@ -344,7 +346,8 @@ def write_clips_index(keys, cats=None):
                 old = []
             scanned = set(cats)
             for k in old:
-                if isinstance(k, str) and k.split("/")[0] not in scanned:
+                if (isinstance(k, str) and k.lower().endswith(".mp4")
+                        and k.split("/")[0] not in scanned):
                     merged.add(k)
         tmp = CLIPS_IDX + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

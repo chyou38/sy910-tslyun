@@ -209,7 +209,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.152"
+APP_VERSION = "3.2.156"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -638,6 +638,7 @@ OTA_SIDECARS = (
     ("scripts/ap-portal.py", "ap-portal.py", b"import ", 500),
     ("scripts/powerkey.py", "powerkey.py", b"import ", 1000),
     ("scripts/tsf-config.py", "tsf-config.py", b"import ", 5000),
+    ("tsf-vpu-transcode.sh", "tsf-vpu-transcode.sh", b"#!/bin/sh", 1000),
 )
 # tsf-wifi-reginit.sh 落在 /usr/local/sbin, 不属安装目录, 不参与 OTA 覆盖
 
@@ -19249,7 +19250,8 @@ def order_files(names):
 # ---------- 缓存视频 10 秒预缓冲 (系统盘, 空闲才跑) ----------
 # 不再在列表页/后台预转完整视频。只为每个缓存摄像头生成前 10 秒 360P 小缓存,
 # 远程点开可先起播; 有人播放、有完整转码、有用户等待时立即让位。
-PREWARM = {"on": os.environ.get("TSF_PREWARM", "1") != "0", "done": 0, "last": "", "skip": {}, "busy": False}
+PREWARM = {"on": os.environ.get("TSF_PREWARM", "1") != "0", "done": 0, "done_full": 0, "p30_run": 0,
+           "last": "", "skip": {}, "busy": False}
 PREWARM_Q = "360p"
 PREWARM_QFULL = ("360p", "480p", "720p", "1080p")
 
@@ -19317,6 +19319,10 @@ def _clips_index():
             v = (json.load(f) or {}).get("clips") or []
     except Exception:
         v = []
+    # 只认视频片段: 索引里会混进 event.json / thumb.png 这类附属文件, 旧版不过滤,
+    # 预缓冲把它们当片段挑走, 物化出来不是 mp4(ffprobe 报 moov atom not found),
+    # 白跑一轮还占着 busy —— 2026-12-01 现场就是这样把预缓冲彻底堵死的。
+    v = [x for x in v if isinstance(x, str) and x.lower().endswith(".mp4")]
     _CLIPS_IDX_CACHE["t"] = now
     _CLIPS_IDX_CACHE["v"] = v
     return v
@@ -19331,7 +19337,12 @@ def _norm_rel(rel):
 
 def derived_cleanup():
     """镜像里已被车机滚掉的片段, 派生副本立刻跟着删(不留任何原片/派生)。"""
-    clips = {_norm_rel(k) for k in _clips_index()}
+    # 索引里保留历史条目(RecentClips 滚动删除后条目还在), 必须按镜像实际是否存在判断,
+    # 否则滚掉的片段派生永远删不掉, 缓存盘只涨不降
+    clips = set()
+    for k in _clips_index():
+        if _img_stat(IMG_URL + k):
+            clips.add(_norm_rel(k))
     if not clips:
         return 0
     n = 0
@@ -19352,10 +19363,15 @@ def derived_cleanup():
     return n
 
 
-def _preview_pick(qs=None, skip=None):
+def _preview_pick(qs=None, skip=None, phase="p30"):
     """按优先级挑一个还没预缓的缓存视频: 实时浏览在看的文件与哨兵告警并列第一,
     再手动保存, 最后行车记录; 同级内新文件优先。后台硬解补档也复用此顺序。
-    (旧版跨分类比 mtime, 行车记录每分钟出新片永远最新, 哨兵/手动保存永远排不上)"""
+    (旧版跨分类比 mtime, 行车记录每分钟出新片永远最新, 哨兵/手动保存永远排不上)
+
+    phase 决定这一轮补哪一层产物:
+      p30  - 只补前 preview_sec 秒的快速预览档(.360p.p30), 让卡片/点开秒出画面;
+      full - 补全长低码率档(.360p), 供完整播放/合成/导出直接命中, 省掉物化原片。
+    先铺满 p30 再补 full, 新片段永远先能看, 旧片段慢慢补完整。"""
     qs = prewarm_qs() if qs is None else qs
     if not qs:
         return None
@@ -19365,6 +19381,7 @@ def _preview_pick(qs=None, skip=None):
         if now - t > 120:
             LIVE_HOT.pop(k, None)
     clips = _clips_index()
+    want_sec = 0 if phase == "full" else preview_seconds()
     for qv in qs:
         best = None   # (rank, -mt, fp, cat, name)
         for rel in clips:
@@ -19375,7 +19392,7 @@ def _preview_pick(qs=None, skip=None):
             fp = IMG_URL + rel
             if fp in PREWARM_PENDING:
                 continue
-            if skip.get((fp, qv), 0) >= 2:
+            if skip.get((fp, qv, phase), 0) >= 2:
                 continue
             st = _img_stat(fp)
             if not st:
@@ -19383,7 +19400,10 @@ def _preview_pick(qs=None, skip=None):
             mt = st[1]
             if now - mt < 120 and fp not in LIVE_HOT:
                 continue   # 刚写完的先等落定
-            if _variant_ready(fp, qv, preview_seconds()):
+            if _variant_ready(fp, qv, want_sec):
+                continue
+            if phase == "full" and not _variant_ready(fp, qv, preview_seconds()):
+                # 补全长之前必须先有 p30: 保证"先看得到、再补完整", 不会新片全等全长转码
                 continue
             rank = 0 if fp in LIVE_HOT else CAT_PRIO.get(cat, 3)
             if best is None or (rank, -mt) < (best[0], -best[1]):
@@ -19427,7 +19447,19 @@ def prewarm_loop():
                 continue
             with _PREWARM_PICK_LOCK:
                 # 分工: 优先通道只保 360p; 480p/720p/1080p 由空闲补档通道负责
-                job = _preview_pick(["360p"]) if "360p" in prewarm_qs() else None
+                # 两阶段但按 2:1 交替: 每做两个 30 秒预览就插一个全长档,
+                # 纯先铺预览会让"全长派生"永远排在几百个片段之后, 合成/导出一直命中不了
+                job = None
+                phase = "p30"
+                if "360p" in prewarm_qs():
+                    if int(PREWARM.get("p30_run") or 0) < 2:
+                        job = _preview_pick(["360p"], phase="p30")
+                    if not job:
+                        phase = "full"
+                        job = _preview_pick(["360p"], phase="full")
+                    if not job:
+                        phase = "p30"
+                        job = _preview_pick(["360p"], phase="p30")
                 if job:
                     PREWARM_PENDING.add(job[1])
                     PREWARM["busy"] = True
@@ -19464,21 +19496,28 @@ def prewarm_loop():
                     time.sleep(0.5)
 
             threading.Thread(target=_watch_play, daemon=True).start()
+            want_sec = 0 if phase == "full" else preview_seconds()
             try:
-                get_variant(fp, qv, slot=False, seconds=preview_seconds(), cancel=job_cancel)
+                get_variant(fp, qv, slot=False, seconds=want_sec, cancel=job_cancel)
                 if job_cancel.is_set():
                     time.sleep(5)
-                elif _variant_ready(fp, qv, preview_seconds()):
+                elif _variant_ready(fp, qv, want_sec):
                     PREWARM["done"] += 1
-                    PREWARM["last"] = "%s/%s · %s · %ds" % (cat, name, qv, preview_seconds())
-                    PREWARM["skip"].pop((fp, qv), None)
+                    if phase == "full":
+                        PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
+                        PREWARM["p30_run"] = 0
+                    else:
+                        PREWARM["p30_run"] = int(PREWARM.get("p30_run") or 0) + 1
+                    PREWARM["last"] = "%s/%s · %s · %s" % (
+                        cat, name, qv, "全长" if phase == "full" else "%ds" % want_sec)
+                    PREWARM["skip"].pop((fp, qv, phase), None)
                 else:
                     # 片段还在车机落盘中(物化被退避)不算失败, 别让 skip 把人踢出队列一辈子
                     _relp = _src_rel(fp)
                     if _relp and time.time() < float(_IMG_MAT_BAD.get(_relp) or 0):
                         time.sleep(20)
                     else:
-                        PREWARM["skip"][(fp, qv)] = PREWARM["skip"].get((fp, qv), 0) + 1
+                        PREWARM["skip"][(fp, qv, phase)] = PREWARM["skip"].get((fp, qv, phase), 0) + 1
                         time.sleep(30)
             finally:
                 job_cancel.set()
@@ -19780,7 +19819,13 @@ def _preview_stats_build():
     files_cur = {q: 0 for q in qs}
     cover = {q: set() for q in qs}       # 完整版或达到当前预解码时长的部分版
     cover_any = {q: set() for q in qs}   # 任意长度覆盖
-    clips = {_norm_rel(k) for k in _clips_index()}
+    cover_full = {q: set() for q in qs}  # 全长档覆盖(能被合成/导出/完整播放直接命中)
+    # 分母只算"镜像里真实还在"的片段: RecentClips 会滚动删除, 索引里留着历史条目,
+    # 拿索引总数当分母会让进度条永远卡在个位数(实测 40/822 看着像没进展)
+    clips = set()
+    for k in _clips_index():
+        if _img_stat(IMG_URL + k):
+            clips.add(_norm_rel(k))
     pat = re.compile(r"^(.+)\.(360p|480p|720p|1080p)(?:\.p(\d+))?$")
     try:
         for root, _dirs, names in os.walk(DERIVED_DIR):
@@ -19797,6 +19842,8 @@ def _preview_stats_build():
                     continue            # 镜像里已滚掉的旧派生, 不计入覆盖
                 files[qv] += 1
                 cover_any[qv].add(rel)
+                if sec is None:
+                    cover_full[qv].add(rel)
                 if sec is None or int(sec) >= target_sec:
                     files_cur[qv] += 1
                     cover[qv].add(rel)
@@ -19805,6 +19852,7 @@ def _preview_stats_build():
     d = {"files": files, "files_cur": files_cur,
          "cover": {q: len(v) for q, v in cover.items()},
          "cover_any": {q: len(v) for q, v in cover_any.items()},
+         "cover_full": {q: len(v) for q, v in cover_full.items()},
          "src": len(clips), "sec": target_sec}
     _PREVIEW_STATS_CACHE["ts"] = time.time()
     _PREVIEW_STATS_CACHE["d"] = d
@@ -19834,6 +19882,7 @@ def _preview_stats():
     qs = PREWARM_QFULL
     return {"files": {q: 0 for q in qs}, "files_cur": {q: 0 for q in qs},
             "cover": {q: 0 for q in qs}, "cover_any": {q: 0 for q in qs},
+            "cover_full": {q: 0 for q in qs},
             "src": len(_clips_index()), "sec": preview_seconds()}
 
 
@@ -19950,46 +19999,36 @@ def _archive_info_cached():
 
 
 def _thumb_pick():
-    """找一个还没有缩略图缓存的缓存视频; 新文件优先。"""
-    best = None
-    for cat in CATS:
-        base = os.path.join(ARCHIVE, cat)
-        try:
-            names = os.listdir(base)
-        except OSError:
+    """挑一个还没有缩略图的片段; 新文件优先。
+    新架构原片只在镜像里(缓存区不存原片), 旧版扫 ARCHIVE 目录永远扫空, 列表封面
+    后台预生成实际上一次都没跑过 —— 现在改成从镜像索引里挑。"""
+    rows = []
+    for rel in _clips_index():
+        if not rel.lower().endswith(".mp4"):
             continue
-        for name in names:
-            d = os.path.join(base, name)
-            if not os.path.isdir(d):
+        st = _img_stat(IMG_URL + rel)
+        if not st:
+            continue        # 镜像里已经滚掉的旧条目直接跳过
+        rows.append((st[1], rel))
+    rows.sort(key=lambda r: -r[0])
+    for _mt, rel in rows[:240]:
+        fp = IMG_URL + rel
+        p = thumb_cache_path(fp, 1.0)
+        if not p:
+            continue
+        try:
+            if os.path.getsize(p) > 0:
                 continue
-            try:
-                fs = os.listdir(d)
-            except OSError:
-                continue
-            for f in fs:
-                if not f.lower().endswith(".mp4"):
-                    continue
-                fp = os.path.join(d, f)
-                p = thumb_cache_path(fp, 1.0)
-                if not p:
-                    continue
-                try:
-                    if os.path.getsize(p) > 0:
-                        continue
-                except OSError:
-                    pass
-                try:
-                    mt = os.path.getmtime(fp)
-                except OSError:
-                    continue
-                if best is None or mt > best[0]:
-                    best = (mt, fp)
-    return best[1] if best else None
+        except OSError:
+            pass
+        return fp
+    return None
 
 
 def thumb_prewarm_loop():
     """空闲时把缓存视频的列表封面逐个预生成, 前端进列表不再一张张现抽帧转圈。
-       有人播放/转码时让位, 只做低成本抽帧。"""
+    有人播放时让位; 抽帧只是单帧硬解(约 0.1-0.3s), 不再因为后台预缓冲在转而整段让位
+    —— 旧版只要 _VARIANT_JOBS 非空就停, 结果预缓冲长期占着, 626 个片段只出 2 张图。"""
     time.sleep(30)
     while True:
         try:
@@ -19998,16 +20037,16 @@ def thumb_prewarm_loop():
                 continue
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
-            if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or _VARIANT_JOBS
+            if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
                     or play_hold_active() or car_writing_hard()):
-                time.sleep(5)   # 播放中/刚播放完 10 分钟内暂停抽帧, 播放一停就尽快恢复
+                time.sleep(5)   # 播放中/刚播放完暂停抽帧, 播放一停就尽快恢复
                 continue
             fp = _thumb_pick()
             if not fp:
                 time.sleep(300)
                 continue
             thumb_file(fp, 1.0)
-            time.sleep(3)   # 放慢抽帧, 把 CPU 让给 10 秒预缓冲
+            time.sleep(2)   # 抽帧很快, 2 秒一张, 626 个片段约 20 分钟铺满
         except Exception as ex:
             print("[THUMB] 循环异常: %s" % str(ex)[:200], flush=True)
             time.sleep(60)
@@ -20975,8 +21014,9 @@ def _share_worker(job_id, paths, out_path, dur, cat, name, cam):
                             "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
                             "-movflags", "+faststart", out_path], timeout=1800)
         ok = (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024)
-        # 无损拼接省事但体积大(一分钟原片 50~60MB), 分享到聊天太占流量: 超 25MB 就压到 720p
-        if ok and os.path.getsize(out_path) > 25 * 1024 * 1024:
+        # 无损拼接省事但体积大(一分钟原片 50~60MB), 分享到聊天太占流量:
+        # 25MB 的门槛实测太宽(一分钟事件拼完 20MB 照样发出去), 降到 10MB 才真正省流量
+        if ok and os.path.getsize(out_path) > 10 * 1024 * 1024:
             ok = False
         if not ok:
             setpct(25)
@@ -20987,8 +21027,8 @@ def _share_worker(job_id, paths, out_path, dur, cat, name, cam):
                                 "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
                                 "-f", "concat", "-safe", "0", "-i", lst,
                                 "-vf", "scale_rkrga=w=-2:h=720:format=nv12:reset_sar=1,fps=24",
-                                "-an", "-c:v", "h264_rkmpp", "-b:v", "1500k",
-                                "-maxrate", "2250k", "-bufsize", "4500k", "-g", "48",
+                                "-an", "-c:v", "h264_rkmpp", "-b:v", "1100k",
+                                "-maxrate", "1600k", "-bufsize", "3200k", "-g", "48",
                                 "-movflags", "+faststart", out_path], timeout=1800)
             ok = (code == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024)
         if not ok:
@@ -23755,17 +23795,21 @@ class Handler(BaseHTTPRequestHandler):
             hw_ok = bool(hw_probe().get("ok"))   # 真实硬解硬编链路自检(缓存10分钟)
             for q in PREWARM_QFULL:
                 cov = pst["cover"].get(q, 0)
+                covf = (pst.get("cover_full") or {}).get(q, 0)
                 qrows.append({"q": q,
                               "hw": hw_ok,
                               "files": pst["files"].get(q, 0),
                               "files_cur": pst["files_cur"].get(q, 0),
                               "cover": cov,
+                              "cover_full": covf,
                               "cover_any": pst["cover_any"].get(q, 0),
                               "total": src,
-                              "pct": (min(100, round(cov * 100 / src)) if src else 0)})
+                              "pct": (min(100, round(cov * 100 / src)) if src else 0),
+                              "pct_full": (min(100, round(covf * 100 / src)) if src else 0)})
             qrows.sort(key=lambda x: PREWARM_QFULL.index(x["q"]))
             checked = set(prewarm_qs())
             pdone = sum(r["cover"] for r in qrows if r["q"] in checked)
+            pfull = sum(r["cover_full"] for r in qrows if r["q"] in checked)
             ptotal = src * len(checked)
             tstat = _thumb_stats()
             try:
@@ -23775,6 +23819,7 @@ class Handler(BaseHTTPRequestHandler):
                 sys_used = sys_total = 0
             self._json({"preview_done": pdone, "preview_total": ptotal,
                         "preview_by": qrows, "preview_sec": pst.get("sec", preview_seconds()),
+                        "preview_full": pfull, "prewarm_last": PREWARM.get("last") or "",
                         "thumb_done": min(tstat["done"], src), "thumb_total": src,
                         "thumb_files": tstat["files"], "thumb_bytes": tstat["bytes"],
                         "thumb_limit": THUMB_QUOTA,
@@ -23911,16 +23956,25 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             iv = archive_interval_min()
             last = st.get("last") or 0
+            # 新架构不再往缓存区复制原片(镜像里就是唯一原片), 旧状态文件的 done/total
+            # 会永远停在旧数字, 页面看着"归档 380/380 有 11GB"、磁盘上其实是空的。
+            # 这里直接按索引和镜像实占报真实口径。
+            clips = _clips_index()
+            n_clips = len(clips)
+            try:
+                _ist = os.stat(IMG)
+                real_bytes = int(_ist.st_blocks * 512) if hasattr(_ist, "st_blocks") else int(_ist.st_size)
+            except OSError:
+                real_bytes = 0
             self._json({"interval_min": iv, "last": last,
                         "running": bool(st.get("running")),
                         "next_in": max(0, int(last + iv * 60 - time.time())) if last else 0,
                         "car_writing": car_active_for_background(),
                         "queued": os.path.exists(ARCHIVE_NOW_FLAG),
-                        "copied": st.get("copied", 0), "msg": st.get("msg", ""),
-                        "done": int(st.get("done") or 0), "total": int(st.get("total") or 0),
-                        "pct": (None if st.get("pct") is None else int(st.get("pct") or 0)),
-                        "done_bytes": int(st.get("done_bytes") or 0),
-                        "total_bytes": int(st.get("total_bytes") or 0)})
+                        "copied": 0,
+                        "msg": "镜像单副本 · 缓存区只存派生",
+                        "done": n_clips, "total": n_clips, "pct": 100 if n_clips else 0,
+                        "done_bytes": real_bytes, "total_bytes": real_bytes})
         elif path == "/api/brand/logo":
             data, ct = brand_logo_bytes()
             self.send_response(200)
@@ -24726,16 +24780,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "token": tok})
             return
         if path == "/api/notify/test":
-            cat, name = "SentryClips", ""
-            try:
-                base = os.path.join(ARCHIVE, "SentryClips")
-                cands = sorted(e for e in os.listdir(base)
-                               if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", e))
-                name = cands[-1] if cands else ""
-            except OSError:
-                pass
+            cat, name = "", ""
+            # 测试卡片只验证"图和链接发得出去", 不要求必须是哨兵事件:
+            # 新架构缓存区不存原片, 扫 ARCHIVE 永远空 -> 旧版这里永远报"缓存里还没有哨兵事件",
+            # 等于飞书链路根本没法单独验证。现在按索引挑最新的, 哨兵优先。
+            idx = _clips_index()
+            for want in ("SentryClips", "SavedClips", "RecentClips"):
+                names = sorted({rel.split("/")[1] for rel in idx
+                                if rel.startswith(want + "/") and len(rel.split("/")) == 3})
+                if names:
+                    cat, name = want, names[-1]
+                    break
             if not name:
-                self._json({"ok": False, "msg": "缓存里还没有哨兵事件, 无法生成测试卡片"}, 400)
+                self._json({"ok": False, "msg": "还没有任何已登记片段, 无法生成测试卡片"}, 400)
                 return
             ok, msg = notify_push(cat, name, test=True)
             self._json({"ok": ok, "msg": msg})

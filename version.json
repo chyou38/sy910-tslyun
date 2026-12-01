@@ -1,14 +1,15 @@
 {
-  "version": "3.2.152",
+  "version": "3.2.156",
   "date": "2026-12-01",
   "notes": [
-    "物化落地增加 moov 校验(ffprobe), 车机先占大小后写数据的半截片段不再被当成有效源",
-    "半截片段物化失败按指数退避重试, 不再反复烧带宽或被 skip 永久拉黑",
-    "我的作品任务行只显示 30 分钟内的, 服务重启后不再残留 0%"
+    "预缓冲改为 2:1 交替补档: 两个 30 秒预览后插一个全长 360p, 合成/导出/完整播放能尽快命中派生",
+    "缩略图后台改从镜像索引挑片, 5 分钟出了 37 张(旧版扫缓存区目录从没跑过)",
+    "预缓冲/缩略图分母改按镜像实存片段(84 而不是 800+)",
+    "索引只收 .mp4; 归档口径/硬转脚本/通知测试/分享码率一并修正"
   ],
   "sha256": {
-    "sentry-viewer.py": "21ca528edc8f878faf640b6a072c99af3aded8e46d16dc57c577c2133a471b52",
-    "tesla-live-sync.py": "85a4d9103e7700baef54a6a105db6231fffc8de3e94402616a57bb828e626f61",
+    "sentry-viewer.py": "07a7b7ea73eb4613d3302c0d1a9b1e4ffc30bdf0874ae535d9c5f75cc2a077b1",
+    "tesla-live-sync.py": "3c546506bc2e31daaa758651986c615019e1cfd17aa11741857c2fceee25730f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -25,7 +26,8 @@
     "scripts/ap-portal.py": "274a9834b7d624194baa6f18394abe308c88e7eda5b19ab5524b5e8bc4e24ba0",
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824",
+    "tsf-vpu-transcode.sh": "7778f1ee0d07f531f674564b58b8b502fe6660c79dd38983e4829302e731b05c",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "/hkPt2526M+1gwLCidQolHfQgrRZHs0e/zYlq7rwkyECHcT2HJuW+zNNL4GtiEhuCy3O5Uj/LHjp3UWzdJNWAQ=="
+  "sig": "tlrozmit6voHqd7AHcuITGmBgw2BAcks2KI4FoZD1T10b10+B2Q9msqkxAsjn+Ai+RohAb26DyYNOUwyAgaVDw=="
 }
