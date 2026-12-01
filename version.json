@@ -1,17 +1,17 @@
 {
-  "version": "3.2.97",
+  "version": "3.2.98",
   "date": "2026-12-01",
   "notes": [
-    "实时浏览提速: 合成分辨率统一 1440x620(单格480), 实测六路 60 秒 25 秒合成(2.38x), 首字节 0.53s",
-    "合成输入优先最小完整档变体(360p→480p→原片), 有变体时不再解 4K 六路",
-    "合成缓存 key 不分档位且 1080p/orig 也走同一份缓存: 实测同段切 360p 命中 0.42 秒",
-    "全景首播先攒 3.5 秒缓冲(状态栏「缓冲中」), 消除边播边等的顿挫",
-    "GOP 24→36, 六路 60 秒体积从约 40MB 降到 7MB(码率 5.3Mbps→1.3Mbps)",
+    "六路全景改 2 列 3 行拼图(画布 960x930, 近似方形): 手机竖屏画面高度从约 172pt 涨到约 390pt, 解决「实时预览框太小」",
+    "合成画布单格 480, 输入优先 360p/480p 变体, 实测 60 秒六路 25~41 秒完成(1.5~2.4x)",
+    "合成缓存按画布版本分 key(g3), 切 360p/480p/720p/原画命中同一份, 实测 0.4~0.7 秒出片",
+    "全景首播先攒 3.5 秒缓冲(状态栏「缓冲中」), 不再边播边等顿挫",
+    "六路 60 秒体积约 7~10MB(码率约 1.3Mbps), 原来 40MB/5.3Mbps",
     "导出/打包仍走 _export_worker 原尺寸, 画质不变",
     "保留: 档位优先队列+低档抢占+worker 自愈、双池缓存、CQP、定时收敛额度、事件偏移、faststart"
   ],
   "sha256": {
-    "sentry-viewer.py": "d91dc61e20c6477eb6ce8b1b75f1e37ebc9227052f027ddb2f59c467694a9006",
+    "sentry-viewer.py": "91a098044c8dc26c2a8ef92c2c03b3488db5d0d685f273da3e3f09e0909142cd",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -30,5 +30,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "XlISy3+j8xhqtesywKpIin0jsKPTcUQuJZg1SUZIrng5ouUiSGV4x/AQSDgTmJwzgnPdLxT7SlE4wtguZshNCw=="
+  "sig": "6uU9aH1lZgZT6QVnI7TaDjI0M8IyFUb8B7DkS/qN5i/p3w6JcA+EKn530ya/XWIdx5sJ2ukeuj9iv+OIq3dCCA=="
 }
