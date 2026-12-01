@@ -1,13 +1,13 @@
 {
-  "version": "3.2.127",
+  "version": "3.2.145",
   "date": "2026-12-01",
   "notes": [
     "预解码档位改为网页勾选: 360P/480P/720P/1080P 四档, 勾上才预解码, 没勾只按需转",
     "imgsrc 纳入 OTA 清单与安装脚本(3.2.126 起网页可直接读镜像)"
   ],
   "sha256": {
-    "sentry-viewer.py": "241c47b238129672cbc00c7e09aba3da68fa56e8b787e78c25a72c71168e1f85",
-    "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
+    "sentry-viewer.py": "c5ba8ebeee5b09486293fcf2fc99fa9dba86688c29a7f785f253bcf4e5577b9f",
+    "tesla-live-sync.py": "85a4d9103e7700baef54a6a105db6231fffc8de3e94402616a57bb828e626f61",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -26,5 +26,5 @@
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "+bfT3cdW58IdXQT4316WJdCIwDAXNkJPcX0MyO7BHVq4NWRN4bt+t7wKCaB0r+OaufAfv2Pzbtj9pUJDfO2ZAQ=="
+  "sig": "l6jmMLwuNQXHL3qLVJmlxcpIPNIx1flQe7df5MXNO6U1wn1IGP8mKmM/TpH7tkeN/J2btQ7569BofoWejNP5BQ=="
 }
