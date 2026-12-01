@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.198"
+APP_VERSION = "3.2.199"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -14371,7 +14371,7 @@ def reclaim_ghost_allocations():
 
 
 
-def live_latest():
+def _live_latest_uncached():
     """缓存里最新的 RecentClips 片段组与其入库时间 (秒); 没有返回 ("", 0)。
     片段由 tesla-live-sync.py 在后台持续只读同步进缓存 (不打断车机), 延时约 1~2 分钟。"""
     base = os.path.join(ARCHIVE, "RecentClips")
@@ -14396,6 +14396,19 @@ def live_latest():
         newest = _event_newest_mtime("RecentClips", name)
         return name, newest
     return "", 0.0
+
+
+_LIVE_LATEST_CACHE = {"t": 0.0, "v": ("", 0.0)}
+
+
+def live_latest():
+    """状态接口高频轮询; 8 秒内直接复用, 避免每秒遍历 clips.json 全部条目。"""
+    now = time.time()
+    if now - float(_LIVE_LATEST_CACHE.get("t") or 0.0) < 8.0:
+        return _LIVE_LATEST_CACHE.get("v") or ("", 0.0)
+    v = _live_latest_uncached()
+    _LIVE_LATEST_CACHE.update(t=now, v=v)
+    return v
 
 
 def usb_real(p):
@@ -15623,6 +15636,15 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
                     break
             except Exception:
                 continue
+        if not src:
+            for qv in ("480p", "360p"):
+                try:
+                    vp = _variant_path(fp, qv, PREVIEW_SECONDS)
+                    if vp and _variant_ready(fp, qv, PREVIEW_SECONDS):
+                        src = vp
+                        break
+                except Exception:
+                    continue
     if not src:
         # 只查缓存(gen=False)时绝不能去镜像搬原片: 一次 78MB 要 8 秒, 列表一屏几十张直接卡死
         if str(fp).startswith(IMG_URL) and not gen:
@@ -20877,6 +20899,12 @@ def ov_thumb(cat, name):
                 if vp and _variant_ready(src, qv):
                     use = vp
                     break
+            if not use:
+                for qv in ("480p", "360p"):
+                    vp = _variant_path(src, qv, PREVIEW_SECONDS)
+                    if vp and _variant_ready(src, qv, PREVIEW_SECONDS):
+                        use = vp
+                        break
             if use:
                 picked.append(use)
         if len(picked) < 2:

@@ -61,7 +61,7 @@ STATE = os.environ.get("TSF_LIVE_STATE", "/root/.tesla-live-state.json")
 INTERVAL = int(os.environ.get("TSF_LIVE_INTERVAL", "15"))
 # 缓存区只登记不搬原片后, 索引登记改为实时轻扫(默认 5 秒一轮, 只读目录元数据);
 # 网页自定义的「缓存间隔」不再限制登记频率, 仅作为兜底上限。
-REGISTER_SEC = max(2, int(os.environ.get("TSF_REGISTER_SEC", "5")))
+REGISTER_SEC = max(30, int(os.environ.get("TSF_REGISTER_SEC", "60")))
 CAR_WRITE_HOLD = float(os.environ.get("TSF_LIVE_CAR_HOLD", "30"))
 SENTRY_IDLE_MIN = float(os.environ.get("TSF_SENTRY_IDLE_MIN", "3"))
 SEI_PROBE_SEC = float(os.environ.get("TSF_SEI_PROBE_SEC", "60"))       # 车机写入期间极小 SEI 探针间隔
