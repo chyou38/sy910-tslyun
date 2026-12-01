@@ -1,17 +1,18 @@
 {
-  "version": "3.2.99",
+  "version": "3.2.101",
   "date": "2026-12-01",
   "notes": [
-    "六路全景恢复 3 列 2 行长方形格子(1440x620), 撤销上一版误改的 2x3 方形排布",
-    "合成画布单格 480, 输入优先 360p/480p 变体, 实测 60 秒六路 25~41 秒完成(1.5~2.4x)",
-    "合成缓存按画布版本分 key(g3), 切 360p/480p/720p/原画命中同一份, 实测 0.4~0.7 秒出片",
+    "实时预览播放框改为固定 16:9 满宽, 与「哨兵总览」播放器同尺寸, 六路/四路/单路画面大小统一(画面 contain 居中)",
+    "六路/四路合成强制 480p 上限: 服务端把 1080p/原画请求压到 480p, 避免 6 路 4K 解码占死 worker 导致全景几分钟打不开",
+    "六路全景保持 3 列 2 行横向长方形拼图(1440x608)",
+    "合成画布单格 480, 输入优先 360p/480p 变体, 实测 60 秒六路 22~41 秒完成(1.5~2.7x)",
+    "合成缓存按画布版本分 key, 切 360p/480p/720p/原画命中同一份, 实测 0.4~0.7 秒出片",
     "全景首播先攒 3.5 秒缓冲(状态栏「缓冲中」), 不再边播边等顿挫",
     "六路 60 秒体积约 7~10MB(码率约 1.3Mbps), 原来 40MB/5.3Mbps",
-    "导出/打包仍走 _export_worker 原尺寸, 画质不变",
     "保留: 档位优先队列+低档抢占+worker 自愈、双池缓存、CQP、定时收敛额度、事件偏移、faststart"
   ],
   "sha256": {
-    "sentry-viewer.py": "4eda73cfc92e7cb2653956a4a16a330cd8bb79cddc8df6e64f4b6fc4a98e5017",
+    "sentry-viewer.py": "deb3d4bfb07f17c379c34be5b05501c90dfd35f14eed470461dd8cf9d8f9a114",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -30,5 +31,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "c4euq96ddn1466A860Hq1CQbKJjaFuS7W3vXZTqzLoN5Ex/A8nAEowQaMEOy2KQBLyNsCnD/yBF9bM/6MUINCQ=="
+  "sig": "GC0CfAQPTPywUzEm7zOqGJ4kQAlrAhCITgtUWbL/Wh4P8QAHfSlJf7HyG4ixmmIQZxe9TXk7+YLhrcmlBvl8CQ=="
 }

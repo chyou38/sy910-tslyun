@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.99"
+APP_VERSION = "3.2.101"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2205,8 +2205,10 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvmeta #lv-name { flex:1; min-width:0; }
 /* 单路: 宽高由 JS 按片源真实比例定 (Tesla 多为 4:3), 上限 58vh 且居中,
    不写死 16/9, 也不靠 max-height 把画面压扁 */
-#lv-video { display:block; width:100%; height:auto; max-height:58vh; margin:0 auto;
-  background:#000; border-radius:12px; object-fit:contain; }
+/* 播放框固定 16:9 满宽 —— 和「哨兵总览」播放器(.ovstage)完全同尺寸:
+   六路/四路/单路都装进同一个框, 画面 object-fit:contain 居中, 不再随片源比例忽大忽小 */
+#lv-video { display:block; width:100%; height:100%; margin:0;
+  background:#000; object-fit:contain; }
 /* 全览: 4 路同屏。拿不到片源比例前先用 16/9 撑住格子, JS 算好真实行高后
    加 .ready 去掉这个约束, 避免 CSS aspect-ratio 压过 grid 行高把 4:3 裁掉 */
 .lvgrid { display:none; gap:3px; background:#000; border-radius:12px; overflow:hidden; grid-template-columns:1fr 1fr; }
@@ -2222,7 +2224,8 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvrow select { padding:9px 10px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2); color:var(--text); font-size:13px; }
 .lvbody > .hint { margin-top:2px; margin-bottom:0; }
 /* 实时浏览占位: 与主播放器同一套 —— 只保留缩略图高斯模糊垫底, 不放播放键 */
-.lvstage { position:relative; width:fit-content; max-width:100%; margin:0 auto; }
+.lvstage { position:relative; width:100%; aspect-ratio:16/9; max-width:100%; margin:0 auto;
+  background:#000; border-radius:12px; overflow:hidden; border:1px solid var(--line); }
 .lvgrid { position:relative; }
 .lvstage .lvcover, .lvgrid .lvcell .lvcover { position:absolute; inset:0; z-index:4; overflow:hidden;
   background:#0a0d11; transition:opacity .28s ease; }
@@ -7040,14 +7043,11 @@ window.addEventListener('resize', () => { if (document.getElementById('player').
    像素行高。Tesla 片源多为 4:3, 固定 16/9 + cover 会把上下裁掉一截。 */
 function layoutLive() {
   const v = document.getElementById('lv-video');
-  if (!v || !v.videoWidth || !v.videoHeight || v.style.display === 'none') return;
-  const lp = document.getElementById('livep');
-  if (lp && lp.classList.contains('lvfs')) return;   /* 全屏由 CSS 铺满, 别用内联像素尺寸盖掉 */
-  const ar = v.videoWidth / v.videoHeight;
-  const boxW = (v.parentElement && v.parentElement.clientWidth) || window.innerWidth;
-  const w = Math.max(1, Math.min(boxW, window.innerHeight * 0.58 * ar));
-  v.style.width = Math.round(w) + 'px';
-  v.style.height = Math.round(w / ar) + 'px';
+  if (!v) return;
+  /* 固定 16:9 满宽大框(与哨兵总览同一尺寸), 六路/四路/单路都用它, 画面 contain 居中。
+     这里只负责清掉历史内联像素尺寸, 尺寸全交给 CSS, 不再按片源比例缩框。 */
+  v.style.width = '';
+  v.style.height = '';
 }
 function layoutLiveGrid() {
   const g = document.getElementById('lv-grid');
@@ -22368,6 +22368,10 @@ class Handler(BaseHTTPRequestHandler):
         qv = (qs.get("q") or ["360p"])[0]
         if qv not in ("360p", "480p", "720p", "1080p", "orig"):
             qv = "360p"
+        # 多路合成的画布单格只有 480 宽, 1080p/原画输入对成片毫无增益,
+        # 只会让 6 路 4K 同时解码把唯一 worker 占死(实测几分钟出不来) -> 多路一律压到 480p 上限。
+        if len(paths) >= 2 and qv in ("1080p", "orig"):
+            qv = "480p"
         if qv in ("360p", "480p", "720p"):
             LAST_Q["q"] = qv
         # 事件偏移: 前端可传 ?off=, 否则服务端从 event.json 自动算(点开直接跳到事发时刻)
