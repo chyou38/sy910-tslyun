@@ -75,17 +75,64 @@ if _explicit_dir:
 RUNTIME_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
 
 
-def drive_perf():
-    """行车性能模式: 网页「车机U盘 → 行车锁」里的开关(settings.json 的 drive_perf)。
-    开启后放开核心绑定/并发/线程限制, 性能优先; 关闭保持原策略(留一核给 OTG 与中断)。
-    兼容旧环境变量 TSF_DRIVE_PERF=1: 仅当 settings 里没有该键时兜底。"""
+def _setting_bool(key, default=False):
     try:
-        s = load_settings()
-        if "drive_perf" in s:
-            return bool(s["drive_perf"])
+        return bool(load_settings().get(key, default))
+    except Exception:
+        return default
+
+def perf_guard():
+    """性能限制总开关: True=按下面小项限制; False=全部放开(默认)。
+    兼容旧 drive_perf: 没有 perf_guard 时按 not drive_perf 迁移。"""
+    try:
+        st = load_settings()
+        if "perf_guard" in st:
+            return bool(st["perf_guard"])
+        if "drive_perf" in st:
+            return not bool(st["drive_perf"])
     except Exception:
         pass
-    return os.environ.get("TSF_DRIVE_PERF", "0") == "1"
+    return os.environ.get("TSF_PERF_GUARD", "0") == "1"
+
+def car_guard():
+    return perf_guard()
+
+def drive_perf():
+    return not perf_guard()
+
+def play_unlimited():
+    return _setting_bool("play_unlimited", True)
+
+def _clamp_int(key, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(load_settings().get(key, default))))
+    except Exception:
+        return default
+
+def cpu_cores_setting():
+    try:
+        c = str(load_settings().get("cpu_cores") or "0-3").replace(" ", "")
+    except Exception:
+        c = "0-3"
+    if c == "0,1,2,3":
+        c = "0-3"
+    if c != "0-3" and not re.fullmatch(r"[0-3](?:,[0-3]){0,3}", c):
+        c = "0-3"
+    return c
+
+def enc_threads_setting():
+    return 4 if drive_perf() else _clamp_int("enc_threads", 3, 1, 4)
+
+def nice_value(priority=False):
+    if priority and play_unlimited():
+        return 0
+    return 0 if drive_perf() else _clamp_int("nice", 10, 0, 19)
+
+def bitrate_pct():
+    return 100 if drive_perf() else _clamp_int("bitrate_pct", 100, 50, 200)
+
+def comp_preheat_on():
+    return _setting_bool("comp_preheat", True)
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于改缓存区、端口等
 # 2026-12-01: 取消独立「归档区」概念, 缓存区直接落在 TSF_CACHE 根目录(不再有 archive 子目录)
@@ -234,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.197"
+APP_VERSION = "3.2.198"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1062,7 +1109,10 @@ def load_settings():
     d = {"auto_update": True, "update_channel": "stable", "ui_style": "default", "brand_name": "", "brand_logo": "",
          "archive_retention_days": 0, "archive_low_water_pct": 10, "preview_low_water_pct": 10,
          "lib_ttl_days": 7, "amap_key": "", "open_view": "all", "open_autoplay": True,
-         "drive_lock": True, "archive_pace": False, "drive_perf": False}
+         "drive_lock": True, "archive_pace": False, "drive_perf": True,
+         "perf_guard": False, "play_unlimited": True, "cpu_cores": "0-3",
+         "q_slots": 4, "car_slots": 4, "enc_threads": 4, "nice": 10,
+         "bitrate_pct": 100, "ramp": False, "comp_preheat": True}
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             j = json.load(f)
@@ -1121,9 +1171,27 @@ def load_settings():
             # 行车锁: 车机写入(行车中)时禁止读虚拟U盘镜像, 默认开
             if "drive_lock" in j:
                 d["drive_lock"] = bool(j["drive_lock"])
-            # 行车性能模式: 放开核心绑定/转码并发/编码线程, 默认关
-            if "drive_perf" in j:
-                d["drive_perf"] = bool(j["drive_perf"])
+            # 性能限制: 新键 perf_guard 开=限制; 老键 drive_perf 开=全量放开(反向迁移)
+            if "perf_guard" in j:
+                d["perf_guard"] = bool(j["perf_guard"])
+            elif "drive_perf" in j:
+                d["perf_guard"] = not bool(j["drive_perf"])
+            d["drive_perf"] = not d["perf_guard"]
+            if "play_unlimited" in j:
+                d["play_unlimited"] = bool(j["play_unlimited"])
+            if "cpu_cores" in j:
+                c = str(j["cpu_cores"]).replace(" ", "")
+                if c == "0,1,2,3":
+                    c = "0-3"
+                if c == "0-3" or re.fullmatch(r"[0-3](?:,[0-3]){0,3}", c):
+                    d["cpu_cores"] = c
+            for k, lo, hi in (("q_slots",1,4),("car_slots",1,4),("enc_threads",1,4),("nice",0,19),("bitrate_pct",50,200)):
+                if k in j:
+                    try: d[k] = max(lo, min(hi, int(j[k])))
+                    except Exception: pass
+            for k in ("ramp", "comp_preheat"):
+                if k in j:
+                    d[k] = bool(j[k])
             # 缓存限速: 车机写入期间每 MB 让出 0.15s, 默认关(全速缓存与读取)
             if "archive_pace" in j:
                 d["archive_pace"] = bool(j["archive_pace"])
@@ -2934,13 +3002,31 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     </div>
     <div id="usb-status" style="display:none"></div>
     <div id="drivelock-panel" class="pwwrap" style="margin-bottom:10px">
-      <div class="arc-clean-head"><b>行车锁</b><span class="ust-pill" id="drivelock-state">…</span></div>
+      <div class="arc-clean-head"><b>车机U盘 / 性能开关</b><span class="ust-pill" id="drivelock-state">…</span></div>
       <label class="dlk"><input id="drivelock-on" type="checkbox" onchange="saveDriveLock()"><span>行车中锁定虚拟U盘</span></label>
       <div class="hint">只限制「连接/挂载」虚拟U盘：在线读取、回放、预览始终可用，停车自动解锁；缓存区回放不受影响。</div>
-      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="archpace-on" type="checkbox" onchange="saveArchivePace()"><span>车机写入时限速缓存</span></label>
-      <div class="hint" id="archpace-hint">限速跟随「行车锁」：行车锁开启时，车机写盘期间缓存每 1MB 让出 0.15s（约 6.7MB/s），把 IO 优先留给车机；行车锁关闭则缓存与读取全程全速。改动下一轮生效。</div>
-      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="driveperf-on" type="checkbox" onchange="saveDrivePerf()"><span>行车性能模式</span></label>
-      <div class="hint" id="driveperf-hint">开启后四核全开、转码并发 3、编码 4 线程、ffmpeg 提优先级；关闭恢复给 OTG 留一核、并发 2。保存后约 1 秒内生效，无需重启。</div>
+      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="archpace-on" type="checkbox" onchange="saveArchivePace()"><span>车机写入时限速缓存（独立开关）</span></label>
+      <div class="hint">开：车机写盘期间每 1MB 让出 0.15s（约 6.7MB/s），把 IO 留给车机；关：缓存与读取全程全速。不再跟随行车锁。</div>
+      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="perfguard-on" type="checkbox" onchange="savePerfLimits()"><span>性能限制总开关（开=按下面小项，关=全部放开）</span></label>
+      <div class="hint">关闭时：CPU 0-3、转码 4 路、车机写盘 4 路、编码 4 线程、nice 0、码率 100%、无启动爬坡、合成预热开。</div>
+      <label class="dlk"><input id="playunlimited-on" type="checkbox" onchange="savePerfLimits()"><span>播放全放开（点播/服务端 ffmpeg 不受任何限制）</span></label>
+      <div class="hint">默认开：只要点播放，用户点播转码跳过并发槽、核绑定、nice、车机写入等待；关：点播也按下面的小项限制。</div>
+      <div class="dlk" style="flex-wrap:wrap;gap:8px"><span>CPU 核心绑定：</span>
+        <label><input class="cpu-core" type="checkbox" value="0" onchange="savePerfLimits()"> 0</label>
+        <label><input class="cpu-core" type="checkbox" value="1" onchange="savePerfLimits()"> 1</label>
+        <label><input class="cpu-core" type="checkbox" value="2" onchange="savePerfLimits()"> 2</label>
+        <label><input class="cpu-core" type="checkbox" value="3" onchange="savePerfLimits()"> 3</label>
+      </div>
+      <div class="hint">只在性能限制开启时生效；播放全放开时点播不受绑定。全选等于 0-3 不绑定。</div>
+      <div class="dlk" style="flex-wrap:wrap;gap:10px">
+        <label>转码并发 <input id="qslots" type="number" min="1" max="4" style="width:56px" onchange="savePerfLimits()"> 路</label>
+        <label>车机写盘并发 <input id="carslots" type="number" min="1" max="4" style="width:56px" onchange="savePerfLimits()"> 路</label>
+        <label>编码线程 <input id="encthreads" type="number" min="1" max="4" style="width:56px" onchange="savePerfLimits()"></label>
+        <label>转码码率 <input id="bitratepct" type="number" min="50" max="200" style="width:56px" onchange="savePerfLimits()"> %</label>
+      </div>
+      <label class="dlk"><input id="ramp-on" type="checkbox" onchange="savePerfLimits()"><span>启动爬坡（前 60 秒 1 路 / 60-120 秒 2 路）</span></label>
+      <label class="dlk"><input id="comppreheat-on" type="checkbox" onchange="savePerfLimits()"><span>后台合成预热</span></label>
+      <div style="text-align:right;margin-top:8px"><button class="storage-btn" onclick="savePerfLimits()">保存性能设置</button></div>
     </div>
     <div id="storage-panel" class="storage-card">
       <div class="storage-head">
@@ -10489,54 +10575,63 @@ async function loadDriveLock() {
   try {
     const j = await (await fetch('/api/drive_lock', {cache: 'no-store'})).json();
     DRIVE_LOCK_STATE = j;
-    const cb = document.getElementById('drivelock-on');
-    if (cb) cb.checked = !!j.on;
-    const pcb = document.getElementById('archpace-on');
-    if (pcb) pcb.checked = !!j.pace;
-    const pfcb = document.getElementById('driveperf-on');
-    if (pfcb) pfcb.checked = !!j.perf;
-    const ph = document.getElementById('archpace-hint');
-    if (ph) ph.style.color = j.pace ? '' : '#4cc38a';
+    const setcb = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+    setcb('drivelock-on', j.on);
+    setcb('archpace-on', j.pace);
+    setcb('perfguard-on', !!j.guard);
+    setcb('playunlimited-on', j.play_unlimited !== false);
+    setcb('ramp-on', !!j.ramp);
+    setcb('comppreheat-on', j.comp_preheat !== false);
+    const cores = (j.cpu_cores || '0-3');
+    const has = cores === '0-3' ? ['0','1','2','3'] : cores.split(',');
+    document.querySelectorAll('.cpu-core').forEach(cb => cb.checked = has.includes(cb.value));
+    const setnum = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v; };
+    setnum('qslots', j.q_slots || 4);
+    setnum('carslots', j.car_slots || 4);
+    setnum('encthreads', j.enc_threads || 4);
+    setnum('bitratepct', j.bitrate_pct || 100);
     const st = document.getElementById('drivelock-state');
     if (st) {
-      if (!j.on) { st.className = 'ust-pill off'; st.textContent = '已关闭'; }
-      else if (j.locked) {
-        if (j.driving === true) { st.className = 'ust-pill lock'; st.textContent = '行车中 · 已锁定'; }
-        else { st.className = 'ust-pill lock'; st.textContent = '车机写入中 · 保护中（未判定行车/哨兵）'; }
-      }
-      else if (j.parked_recording) { st.className = 'ust-pill ok'; st.textContent = '哨兵录像中 · 未锁定'; }
-      else if (j.sentry_writing) { st.className = 'ust-pill ok'; st.textContent = '哨兵写入中 · 未锁定'; }
-      else { st.className = 'ust-pill ok'; st.textContent = '已开启 · 车机空闲'; }
+      if (!j.on) { st.className = 'ust-pill off'; st.textContent = '行车锁已关闭'; }
+      else if (j.locked) { st.className = 'ust-pill lock'; st.textContent = '行车中 · 已锁定'; }
+      else { st.className = 'ust-pill ok'; st.textContent = '行车锁开启 · 车机空闲'; }
     }
   } catch (e) {}
+}
+async function savePerfLimits() {
+  const cores = [...document.querySelectorAll('.cpu-core:checked')].map(x => x.value);
+  if (!cores.length) { toast('❌ 至少选一个 CPU 核心'); return; }
+  const coreStr = cores.length === 4 ? '0-3' : cores.join(',');
+  const num = id => Math.max(1, Math.min(4, parseInt(document.getElementById(id).value || '0', 10) || 1));
+  const pct = Math.max(50, Math.min(200, parseInt(document.getElementById('bitratepct').value || '100', 10) || 100));
+  const body = {
+    guard: document.getElementById('perfguard-on').checked,
+    play_unlimited: document.getElementById('playunlimited-on').checked,
+    cpu_cores: coreStr,
+    q_slots: num('qslots'), car_slots: num('carslots'), enc_threads: num('encthreads'),
+    bitrate_pct: pct,
+    ramp: document.getElementById('ramp-on').checked,
+    comp_preheat: document.getElementById('comppreheat-on').checked
+  };
+  try {
+    const j = await (await fetch('/api/drive_lock', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json();
+    toast(j.ok ? (body.guard ? '✅ 已保存：性能限制生效' : '✅ 已保存：全部放开') : '❌ 保存失败');
+    loadDriveLock();
+  } catch (e) { toast('❌ 保存失败'); }
 }
 async function saveDriveLock() {
   const on = document.getElementById('drivelock-on').checked;
   try {
-    const j = await (await fetch('/api/drive_lock', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: on})})).json();
+    const j = await (await fetch('/api/drive_lock', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: on})})).json();
     toast(j.ok ? (on ? '✅ 行车锁已开启' : '✅ 行车锁已关闭') : '❌ 保存失败');
     loadDriveLock();
   } catch (e) { toast('❌ 保存失败'); }
 }
-setInterval(loadDriveLock, 1000);
-/* 缓存限速: 车机写盘期间每 MB 让出 0.15s; 关掉则全速 */
 async function saveArchivePace() {
   const on = document.getElementById('archpace-on').checked;
   try {
-    const j = await (await fetch('/api/drive_lock', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pace: on})})).json();
-    toast(j.ok ? (on ? '✅ 已开启缓存限速（优先车机写入）' : '✅ 缓存不限速（全速搬运）') : '❌ 保存失败');
-    loadDriveLock();
-  } catch (e) { toast('❌ 保存失败'); }
-}
-/* 行车性能模式: 四核全开/并发 3/编码 4 线程 */
-async function saveDrivePerf() {
-  const on = document.getElementById('driveperf-on').checked;
-  try {
-    const j = await (await fetch('/api/drive_lock', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({perf: on})})).json();
-    toast(j.ok ? (on ? '✅ 行车性能模式已开启' : '✅ 已恢复节能策略（给车机留核）') : '❌ 保存失败');
+    const j = await (await fetch('/api/drive_lock', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pace: on})})).json();
+    toast(j.ok ? (on ? '✅ 缓存限速已开启' : '✅ 缓存已全速') : '❌ 保存失败');
     loadDriveLock();
   } catch (e) { toast('❌ 保存失败'); }
 }
@@ -15152,17 +15247,26 @@ def usb_sync_busy():
 # 车机写入探测: 镜像唯一写入者是车机(盒子全程 pread 只读), mtime 前进 = 车机正在写。
 _CAR_WRITE = {"mtime": 0, "changed": -100.0, "ts": 0.0, "v": False}
 class _CarTranGate:
-    """车机写入期间的转码并发闸: 性能模式 perf 槽, 普通 normal 槽, 运行期切换无需重启"""
-    def __init__(self, normal=2, perf=3):
+    """可动态改上限的并发闸; key 指向 settings 里的槽位小项。"""
+    def __init__(self, normal=2, full=4, key=None):
         self.normal = normal
-        self.perf = perf
+        self.full = full
+        self.key = key
         self.cond = threading.Condition()
         self.active = 0
     def _limit(self):
-        return self.perf if drive_perf() else self.normal
-
-    def acquire(self, timeout=1):
-        end = time.time() + timeout
+        if drive_perf():
+            return self.full
+        if self.key:
+            try:
+                return max(1, min(self.full, int(load_settings().get(self.key, self.normal))))
+            except Exception:
+                return self.normal
+        return self.normal
+    def acquire(self, timeout=1, blocking=True):
+        if not blocking:
+            timeout = 0
+        end = time.time() + max(0, float(timeout))
         with self.cond:
             while self.active >= self._limit():
                 rem = end - time.time()
@@ -15175,8 +15279,14 @@ class _CarTranGate:
         with self.cond:
             self.active = max(0, self.active - 1)
             self.cond.notify_all()
+    def __enter__(self):
+        self.acquire()
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+        return False
 
-CAR_TRAN_SEM = _CarTranGate(2, 4)   # 车机写入期间转码并发上限; 普通 2(给 OTG 留核), 性能模式全开 4
+CAR_TRAN_SEM = _CarTranGate(2, 4, "car_slots")   # 由 car_slots 小项控制; 全开默认 4
 
 
 def car_writing():
@@ -15291,29 +15401,32 @@ def driving_writing():
     return car_writing() and not sentry_writing_only()
 
 
-def car_cpu_prefix():
-    """行车记录写入时把 ffmpeg 钉在 0-2 核(留一核给 OTG), 其余情况全额 4 核。
-    行车性能模式(TSF_DRIVE_PERF=1)下不再钉核, 四核全开。"""
-    if drive_perf():
+def car_cpu_prefix(force_full=False):
+    """给转码/合成命令加 taskset。全开/播放放开时不绑定；限制模式按 cpu_cores 小项。"""
+    if force_full or drive_perf():
         return []
-    return ["taskset", "-c", "0-2"] if driving_writing() else []
+    c = cpu_cores_setting()
+    if c in ("0-3", "0,1,2,3"):
+        return []
+    return ["taskset", "-c", c]
 
 
-# ---------------- 行车锁 (虚拟U盘读取保护) ----------------
-# 行车中(车机正在写镜像)禁止连接/读取虚拟U盘镜像, 避免与车机抢读写导致 OTG 掉盘;
-# 缓存区是独立副本, 回放/实时预览不受影响。开关在网页「车机U盘」页, 默认开。
 DRIVE_LOCK = {"on": True, "locked": False, "car_writing": False, "sentry_writing": False, "since": 0.0}
 
 
 def drive_lock_on():
-    return bool(load_settings().get("drive_lock", True))
+    try:
+        return bool(load_settings().get("drive_lock", True))
+    except Exception:
+        return True
 
 
 def archive_pace_on():
-    """缓存搬运限速: 跟随「行车锁」。
-    2026-12-01 用户指令: 行车锁关闭 -> 全速搬运不限速; 行车锁开启 -> 车机写盘期间
-    每 MB 让出 0.15s(约 6.7MB/s), 优先保证车机写入。"""
-    return drive_lock_on()
+    """缓存搬运限速: 独立开关 archive_pace；开=每 MB 让 0.15s，关=全速。"""
+    try:
+        return bool(load_settings().get("archive_pace", False))
+    except Exception:
+        return False
 
 
 def car_active_for_usb():
@@ -15404,8 +15517,8 @@ _RAMP_LOCK = threading.Lock()
 
 
 def _ramp_limit():
-    # 性能模式全开: 不再做 1/2 路启动爬坡, 直接按并发槽跑。
-    if drive_perf():
+    # 全开模式或限制模式关闭爬坡小项: 直接按并发槽跑。
+    if drive_perf() or not _setting_bool("ramp", False):
         return 99
     el = time.time() - _BOOT_TS
     return 1 if el < 60 else (2 if el < 120 else 99)
@@ -15796,8 +15909,8 @@ VPU_TRANSCODE = os.environ.get("TSF_VPU_TRANSCODE", os.path.join(RUNTIME_DIR, "t
 # 普通模式按“核数-1”封顶（4 核=3 路），给 OTG/播放留一核；
 # 行车性能模式下按用户要求全开 4 路。仍可用 TSF_TR_CODES 覆盖。
 _CPU_N = os.cpu_count() or 4
-_TR_CONC_DEFAULT = str(max(2, min(4, _CPU_N if drive_perf() else _CPU_N - 1)))
-Q_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_TR_CODES", _TR_CONC_DEFAULT)))
+_FULL_TR = max(2, min(4, int(os.environ.get("TSF_TR_CODES", "4") or 4)))
+Q_SEM = _CarTranGate(3, _FULL_TR, "q_slots")   # 限制模式读 q_slots; 全开模式用 _FULL_TR
 USER_TRANS = [0]      # 正在排队/占用转码槽的用户请求数; 后台预热看到 >0 就让位
 RES_MAX = 4 * 1024 * 1024 * 1024  # 清晰度缓存上限 4GB(外接盘 445G 可用, 1080p 档体积翻倍)
 
@@ -19196,7 +19309,7 @@ def trans_priority_loop():
                     with _TRAN_PROCS_LOCK:
                         _TRAN_PROCS.pop(pid, None)
                     continue
-                if busy and not d["stopped"]:
+                if busy and not d["stopped"] and not (d.get("priority") and play_unlimited()):
                     os.killpg(pid, signal.SIGSTOP)
                     d["stopped"] = True
                 elif not busy and d["stopped"]:
@@ -19222,43 +19335,45 @@ def _archive_first_wait(cancel=None, limit=600):
 
 
 def _run_transcode_cmd(cmd, cancel=None, timeout=900, env=None, priority=False):
-    """缓存优先: 先等 live-sync 缓存/网页管理 U 盘结束, 再开始转码。
-    有人播放时: 后台转码(priority=False)一律不跑, 全部算力/带宽让给播放;
-    只有用户点播正在等画面的转码(priority=True)才放行。
-    行车记录写入期间并发压到 2 并钉 0-2 核; 停车哨兵/空闲用满 4 核。"""
-    with PLAYBACK_LOCK:
-        playing = bool(PLAYBACK_SESSIONS)
-    if playing and not priority:
-        return None                # 有人在看: 后台转码全部停, 算力和带宽都给播放
-    try:
-        comp_busy = bool(COMP_QUEUE) or any(
-            (COMP_JOBS.get(k) or {}).get("state") == "running"
-            for k in (COMP_ACTIVE.get("key") or "",) if k)
-    except NameError:
-        comp_busy = False
-    if comp_busy and not priority:
-        return None                # 六路合成在跑/排队: 后台补档同样全部让路
-    if priority:
-        # 用户点播正在等画面: 车机/缓存搬运最多等 2 秒, 读镜像 29MB/s 不会拖垮车机写入
-        _archive_first_wait(cancel, 2)
-    elif not _archive_first_wait(cancel, min(600, timeout or 600)):
-        return None
-    car = driving_writing()
-    if car:
-        deadline = time.time() + 600
-        while not CAR_TRAN_SEM.acquire(timeout=1):
-            if (cancel is not None and cancel.is_set()) or time.time() > deadline:
-                return None
-        if not drive_perf():
-            cmd = ["taskset", "-c", "0-2"] + list(cmd)
-    try:
-        return _run_transcode_inner(cmd, cancel, timeout, env)
-    finally:
+    """用户点播(priority=True)且 play_unlimited=开: 跳过所有等待/并发槽/核绑定, 全速转码。
+    后台转码仍遵守缓存优先/车机写入让路。"""
+    bypass = bool(priority and play_unlimited())
+    if not bypass:
+        with PLAYBACK_LOCK:
+            playing = bool(PLAYBACK_SESSIONS)
+        if playing and not priority:
+            return None
+        try:
+            comp_busy = bool(COMP_QUEUE) or any(
+                (COMP_JOBS.get(k) or {}).get("state") == "running"
+                for k in (COMP_ACTIVE.get("key") or "",) if k)
+        except NameError:
+            comp_busy = False
+        if comp_busy and not priority:
+            return None
+        if priority:
+            _archive_first_wait(cancel, 2)
+        elif not _archive_first_wait(cancel, min(600, timeout or 600)):
+            return None
+    car = False
+    if not bypass:
+        car = driving_writing()
         if car:
+            deadline = time.time() + 600
+            while not CAR_TRAN_SEM.acquire(timeout=1):
+                if (cancel is not None and cancel.is_set()) or time.time() > deadline:
+                    return None
+            # 限制模式按 cpu_cores 绑定; 用户点播不绑定
+            if not (priority and play_unlimited()):
+                cmd = car_cpu_prefix() + list(cmd)
+    try:
+        return _run_transcode_inner(cmd, cancel, timeout, env, priority=priority)
+    finally:
+        if car and not bypass:
             CAR_TRAN_SEM.release()
 
 
-def _run_transcode_inner(cmd, cancel=None, timeout=900, env=None):
+def _run_transcode_inner(cmd, cancel=None, timeout=900, env=None, priority=False):
     """运行转码子进程; cancel 置位或超时立即杀掉整个进程组, 不留后台 FFmpeg。
     失败时把 stderr 尾巴打进日志: 以前 stderr 直接 DEVNULL, mpp_buffer NULL / RGA 报错
     在服务日志里完全看不到, 只能靠猜。"""
@@ -19280,7 +19395,7 @@ def _run_transcode_inner(cmd, cancel=None, timeout=900, env=None):
         return None
     rc = 0
     with _TRAN_PROCS_LOCK:
-        _TRAN_PROCS[p.pid] = {"p": p, "stopped": False}
+        _TRAN_PROCS[p.pid] = {"p": p, "stopped": False, "priority": bool(priority)}
     try:
         deadline = time.time() + timeout
         while p.poll() is None:
@@ -19349,7 +19464,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
     # 用户点播(user_wait=True)仍放行, 只走限速让路档 —— 车机写入永远第一优先。
     if not user_wait and (car_active_for_background() or usb_sync_busy()):
         return fp
-    if slot:
+    if slot and not (user_wait and play_unlimited()):
         USER_TRANS[0] += 1
         try:
             got = Q_SEM.acquire(timeout=600)
@@ -19372,6 +19487,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
         except Exception:
             pass
         w, h, kbps = RES_SCALE[qv]
+        kbps = max(200, int(kbps * bitrate_pct() / 100))
         # 镜像源: ffmpeg 需要真实文件, 先落到临时中转区(用完可回收), 缓存 key 仍按 exFAT 目录项算
         src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
         if not src:
@@ -19386,12 +19502,12 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         fps = RES_FPS.get(qv, 24)
         preset = "ultrafast" if qv == "360p" else "superfast"
-        enc_threads = "4" if drive_perf() else "3"   # 默认 4 核留 1 核给播放/HTTP; 性能模式放开到 4
+        enc_threads = str(enc_threads_setting())   # 限制模式读 enc_threads 小项; 全开 4
         # 预缓冲只转前 N 秒时, -t 必须放在 -i 前面: 解码到 N 秒就直接收工,
         # 放输出侧会先把整条 60 秒全解完再丢帧, 白白多花一倍时间
         limit_args = (["-t", str(seconds)] if seconds else [])
         soft_cmd = ["sh", "-c",
-                    'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n %d "$0" "$@"' % (5 if drive_perf() else 10),
+                    'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n %d "$0" "$@"' % nice_value(user_wait),
                     FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-threads", enc_threads] + limit_args + ["-i", src,
                     "-vf", "fps=%d,scale=%d:%d:flags=bilinear,setsar=1" % (fps, tw, th),
@@ -22633,7 +22749,7 @@ def _comp_preheat_loop():
     """哨兵事件后台自动预合成 (只做 SentryClips, 普通 RecentClips 不碰):
     事件一落地就合成好, 打开即播、可直接跳到事发时刻。
     每 60 秒扫最近 5 个事件, 一次只排一个; 真跑合成由 COMP worker 串行执行并给车机写入让路。"""
-    if os.environ.get("TSF_COMP_PREHEAT", "0") == "0":
+    if not comp_preheat_on() or os.environ.get("TSF_COMP_PREHEAT", "1") == "0":
         return
     time.sleep(45)
     while True:
@@ -22683,15 +22799,19 @@ def _comp_produce(job):
         logpath = logf.name
         # 车机写的是同一块盘(虚拟U盘镜像就在缓存盘上): CPU 降级 + IO 最低优先级,
         # 每写 8MB 检测到车机在写就再让 0.25s, 保证 U 盘写入永远第一优先。
-        cmd = list(car_cpu_prefix()) + ["nice", "-n", "10"] + _composite_cmd(paths, qv, job.get("tail") or 0.0)
-        if os.path.isfile("/usr/bin/ionice"):
-            cmd = ["ionice", "-c", "2", "-n", "7"] + cmd
+        playback_job = not bool(job.get("prefetch"))
+        if playback_job and play_unlimited():
+            cmd = _composite_cmd(paths, qv, job.get("tail") or 0.0)
+        else:
+            cmd = list(car_cpu_prefix()) + ["nice", "-n", str(nice_value(playback_job))] + _composite_cmd(paths, qv, job.get("tail") or 0.0)
+            if os.path.isfile("/usr/bin/ionice"):
+                cmd = ["ionice", "-c", "2", "-n", "0" if drive_perf() else "7"] + cmd
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=logf, bufsize=0,
                                 start_new_session=True)
         # 登记到缓存优先表: 车机/缓存一开始搬盘, trans_priority_loop 会 SIGSTOP 挂起这条合成
         try:
             with _TRAN_PROCS_LOCK:
-                _TRAN_PROCS[proc.pid] = {"p": proc, "stopped": False}
+                _TRAN_PROCS[proc.pid] = {"p": proc, "stopped": False, "priority": playback_job}
         except Exception:
             pass
         COMP_ACTIVE["key"] = cfile
@@ -22851,14 +22971,17 @@ def _composite_dims(qv):
     return COMP_PLAY_CELL_W, 360
 
 
-def _comp_src(fp, qv):
-    """合成输入源: 优先最小的完整档变体(360p → 480p → 原片)。
-    6 路 4K 同时硬解是最大瓶颈; 变体的单格尺寸已经 <= 画布, 用它不损失播放画质。
-    新架构原片在镜像里, 没有变体时必须先物化, 不能把 img:// 直接丢给 ffmpeg。"""
+def _comp_src(fp, qv, tail=0.0):
+    """合成输入源: 完整档优先; 末尾模式且无完整档时用 30s preview 派生, 最后才回原片。"""
     for q in ("360p", "480p"):
         p = _variant_play(fp, q)
         if p:
             return p
+    if tail and float(tail) > 0 and float(tail) <= float(PREVIEW_SECONDS):
+        for q in ("480p", "360p"):
+            p = _variant_play(fp, q, PREVIEW_SECONDS)
+            if p:
+                return p
     if str(fp).startswith(IMG_URL):
         return _materialize(fp) or ""
     return fp
@@ -23308,7 +23431,7 @@ def _composite_cmd(paths, qv, tail=0.0):
     # 而 xstack 行距按 ch=360 摆, 两行之间就空出一条黑带。
     # 这里按第一路真实宽高比把单格高算准(偶数), 再强制每格精确 cw x ch, 既无黑带也不拉伸。
     try:
-        src0 = _comp_src(paths[0], qv)
+        src0 = _comp_src(paths[0], qv, tail)
         wh = probe_size(src0 or paths[0])
         if wh and wh[0] > 0 and wh[1] > 0:
             ch = max(2, int(round(cw * wh[1] / wh[0])) - int(round(cw * wh[1] / wh[0])) % 2)
@@ -23331,9 +23454,15 @@ def _composite_cmd(paths, qv, tail=0.0):
                     if vp and _variant_ready(fp, q):
                         full = vp
                         break
+                if not full and float(tail) <= float(PREVIEW_SECONDS):
+                    for q in ("480p", "360p"):
+                        vp = _variant_path(fp, q, PREVIEW_SECONDS)
+                        if vp and _variant_ready(fp, q, PREVIEW_SECONDS):
+                            full = vp
+                            break
             src = full or fp
         else:
-            src = _comp_src(fp, qv)
+            src = _comp_src(fp, qv, tail)
         ss = 0.0
         if tail and float(tail) > 0:
             try:
@@ -24006,6 +24135,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 先看缓存区有没有完整派生副本(360p/480p): 合成单格只有 480 宽, 用派生不损画质,
                 # 而且派生是全长完整档、可直接 seek 到末尾 —— 省掉整段原片物化(六路 300MB)。
                 vp = _variant_play(fp, "360p") or _variant_play(fp, "480p")
+                if not vp:
+                    vp = _variant_play(fp, "480p", PREVIEW_SECONDS) or _variant_play(fp, "360p", PREVIEW_SECONDS)
                 if vp:
                     fp = vp
                 else:
@@ -24523,7 +24654,17 @@ class Handler(BaseHTTPRequestHandler):
             _sentry = sentry_writing_only()
             _lock = car_active_for_usb()
             _state = write_cat_state()
-            self._json({"on": drive_lock_on(), "pace": archive_pace_on(), "perf": drive_perf(), "locked": _lock,
+            self._json({"on": drive_lock_on(), "pace": archive_pace_on(), "perf": drive_perf(),
+                        "guard": perf_guard(), "play_unlimited": play_unlimited(),
+                        "cpu_cores": cpu_cores_setting(), "q_slots": _clamp_int("q_slots", 3, 1, 4),
+                        "car_slots": _clamp_int("car_slots", 2, 1, 4),
+                        "enc_threads": enc_threads_setting(), "bitrate_pct": bitrate_pct(),
+                        "ramp": bool(load_settings().get("ramp", False)),
+                        "comp_preheat": comp_preheat_on(), "locked": _lock,
+                        "limits": {"q": Q_SEM._limit(), "car": CAR_TRAN_SEM._limit(),
+                                   "cpu": cpu_cores_setting(), "ramp": _ramp_limit(),
+                                   "enc": enc_threads_setting(), "nice": nice_value(False),
+                                   "bitrate": bitrate_pct()},
                         "car_writing": _car,
                         "sentry_writing": _sentry,
                         "parked_recording": parked_recording(),
@@ -25796,7 +25937,24 @@ class Handler(BaseHTTPRequestHandler):
             if "pace" in body:
                 patch["archive_pace"] = bool(body["pace"])
             if "perf" in body:
-                patch["drive_perf"] = bool(body["perf"])
+                patch["perf_guard"] = not bool(body["perf"])
+            if "guard" in body:
+                patch["perf_guard"] = bool(body["guard"])
+            if "play_unlimited" in body:
+                patch["play_unlimited"] = bool(body["play_unlimited"])
+            if "cpu_cores" in body:
+                c = str(body["cpu_cores"]).replace(" ", "")
+                if c == "0,1,2,3":
+                    c = "0-3"
+                if c == "0-3" or re.fullmatch(r"[0-3](?:,[0-3]){0,3}", c):
+                    patch["cpu_cores"] = c
+            for k, lo, hi in (("q_slots",1,4),("car_slots",1,4),("enc_threads",1,4),("bitrate_pct",50,200)):
+                if k in body:
+                    try: patch[k] = max(lo, min(hi, int(body[k])))
+                    except Exception: pass
+            for k in ("ramp", "comp_preheat"):
+                if k in body:
+                    patch[k] = bool(body[k])
             if not patch:
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
@@ -25805,6 +25963,16 @@ class Handler(BaseHTTPRequestHandler):
             pace = archive_pace_on()
             DRIVE_LOCK["on"] = on
             self._json({"ok": True, "on": on, "pace": pace, "perf": drive_perf(),
+                        "guard": perf_guard(), "play_unlimited": play_unlimited(),
+                        "cpu_cores": cpu_cores_setting(), "q_slots": _clamp_int("q_slots", 3, 1, 4),
+                        "car_slots": _clamp_int("car_slots", 2, 1, 4),
+                        "enc_threads": enc_threads_setting(), "bitrate_pct": bitrate_pct(),
+                        "ramp": bool(load_settings().get("ramp", False)),
+                        "comp_preheat": comp_preheat_on(),
+                        "limits": {"q": Q_SEM._limit(), "car": CAR_TRAN_SEM._limit(),
+                                   "cpu": cpu_cores_setting(), "ramp": _ramp_limit(),
+                                   "enc": enc_threads_setting(), "nice": nice_value(False),
+                                   "bitrate": bitrate_pct()},
                         "locked": on and car_active_for_usb()})
             return
         if path == "/api/amap/key":
