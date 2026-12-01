@@ -23690,7 +23690,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_growing(self, part, final, job_key="", prefetch=False):
         """跟发正在写入的合成文件: 多个客户端共用一条编码流, 不额外起 ffmpeg。
         prefetch 请求断连/45 秒没人读时不取消后台合成: 它本来就是替下一段先建缓存。"""
-        deadline = time.time() + 25
+        deadline = time.time() + (90 if prefetch else 25)
         while not (os.path.isfile(part) and os.path.getsize(part) > 0):
             if os.path.isfile(final):
                 break

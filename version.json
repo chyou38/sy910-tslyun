@@ -8,7 +8,7 @@
     "六路原生不启用双解码器，只做下一段 metadata/缩略图轻量预取，避免 12 个解码器打满 RK3528"
   ],
   "sha256": {
-    "sentry-viewer.py": "0187bfc54b43eb1320cc3d1f75b9ff93fc534d2307e5d2c010a9d8398638b91f",
+    "sentry-viewer.py": "60d181c842682870e04aa70aba6cbaf5345bd5855bbcf3ab170932bab55655f4",
     "tesla-live-sync.py": "a4a6aabeac55ed098d9502355f0e7a6d688c8167edaf45b52fba1b81e845263f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "mqceY5Asvpx1bSdc48WcCZjBvbLAGlYGHvY8A7XQfEcrvMzKIpkMtE64D+ms7S14kZzdnvJFoDeBvHlMV6IBDw=="
+  "sig": "p6Xj9DHgPWvnPs4kmZ9E7vRia5nHYMkCZQNxbt92UmNT4lk1UtBe9l4FJyY6RfN2SfVgEQ3BEryHZgk6vMyBAA=="
 }
