@@ -1,15 +1,15 @@
 {
-  "version": "3.2.156",
+  "version": "3.2.165",
   "date": "2026-12-01",
   "notes": [
-    "预缓冲改为 2:1 交替补档: 两个 30 秒预览后插一个全长 360p, 合成/导出/完整播放能尽快命中派生",
-    "缩略图后台改从镜像索引挑片, 5 分钟出了 37 张(旧版扫缓存区目录从没跑过)",
-    "预缓冲/缩略图分母改按镜像实存片段(84 而不是 800+)",
-    "索引只收 .mp4; 归档口径/硬转脚本/通知测试/分享码率一并修正"
+    "行车性能模式搬进网页「个性化→虚拟磁盘→车机U盘→行车锁」，新增「行车性能模式」复选框",
+    "settings.json 新增 drive_perf；开关即时生效，无需改 conf、无需重启",
+    "转码并发闸改动态：性能模式 3 槽 / 普通 2 槽，运行期切换",
+    "行车锁文案明确：只限制连接/挂载，在线读取、回放、预览始终可用"
   ],
   "sha256": {
-    "sentry-viewer.py": "07a7b7ea73eb4613d3302c0d1a9b1e4ffc30bdf0874ae535d9c5f75cc2a077b1",
-    "tesla-live-sync.py": "3c546506bc2e31daaa758651986c615019e1cfd17aa11741857c2fceee25730f",
+    "sentry-viewer.py": "5f11e9da5222223037758c395253d2d56e781e4617fc7ddfeb671cc4950272f7",
+    "tesla-live-sync.py": "0903fedecd1b02a6cff54dd7f7cb6b4f66bebdc3090f798a7494e759f8e72c2f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "7778f1ee0d07f531f674564b58b8b502fe6660c79dd38983e4829302e731b05c",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "tlrozmit6voHqd7AHcuITGmBgw2BAcks2KI4FoZD1T10b10+B2Q9msqkxAsjn+Ai+RohAb26DyYNOUwyAgaVDw=="
+  "sig": "OOua0vzGaPXGuQGSBXChvykQIU6CCrBixQx9t9URRXPdNQAuII7bskg0paVcaWErlFLWNJTudJ0yilGTZbG3Dg=="
 }

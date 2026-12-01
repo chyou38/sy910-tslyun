@@ -453,9 +453,9 @@ _PACE_CACHE = {"mtime": None, "on": False}
 
 
 def pace_on():
-    """缓存限速开关(网页「行车锁」下方复选框, settings.json 的 archive_pace)。
-    开启时车机写盘期间每 MB 让出 0.15s, 优先保证车机写入; 关闭则全速缓存与读取。
-    按 settings.json 的 mtime 缓存, 网页改完下一轮缓存即生效。"""
+    """缓存搬运限速: 跟随 settings.json 的「行车锁」drive_lock。
+    2026-12-01 用户指令: 行车锁开启 -> 车机写盘期间每 MB 让出 0.15s(约 6.7MB/s);
+    行车锁关闭 -> 全速搬运不限速。按 mtime 缓存, 网页改完下一轮生效。"""
     try:
         mt = os.stat(SETTINGS_FILE).st_mtime_ns
     except OSError:
@@ -463,9 +463,9 @@ def pace_on():
     if _PACE_CACHE["mtime"] != mt:
         try:
             with open(SETTINGS_FILE, encoding="utf-8") as f:
-                v = bool((json.load(f) or {}).get("archive_pace", False))
+                v = bool((json.load(f) or {}).get("drive_lock", True))
         except Exception:
-            v = False
+            v = True
         _PACE_CACHE["mtime"] = mt
         _PACE_CACHE["on"] = v
     return _PACE_CACHE["on"]

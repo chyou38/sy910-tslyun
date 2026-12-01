@@ -65,6 +65,19 @@ _load_conf()
 # 不能只依赖 /opt/tesla-sentry 默认值, 否则 auth.conf/settings.json 会和安装目录分家。
 RUNTIME_DIR = os.environ.get("TSF_DIR", "/opt/tesla-sentry")
 
+
+def drive_perf():
+    """行车性能模式: 网页「车机U盘 → 行车锁」里的开关(settings.json 的 drive_perf)。
+    开启后放开核心绑定/并发/线程限制, 性能优先; 关闭保持原策略(留一核给 OTG 与中断)。
+    兼容旧环境变量 TSF_DRIVE_PERF=1: 仅当 settings 里没有该键时兜底。"""
+    try:
+        s = load_settings()
+        if "drive_perf" in s:
+            return bool(s["drive_perf"])
+    except Exception:
+        pass
+    return os.environ.get("TSF_DRIVE_PERF", "0") == "1"
+
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于改缓存区、端口等
 ARCHIVE = os.environ.get("TSF_ARCHIVE", "/archive")
 SKIN_DIR = os.path.join(ARCHIVE, ".skins")
@@ -209,7 +222,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.156"
+APP_VERSION = "3.2.165"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1032,7 +1045,7 @@ def load_settings():
     d = {"auto_update": True, "update_channel": "stable", "ui_style": "default", "brand_name": "", "brand_logo": "",
          "archive_retention_days": 0, "archive_low_water_pct": 10, "preview_low_water_pct": 10,
          "lib_ttl_days": 7, "amap_key": "", "open_view": "all", "open_autoplay": True,
-         "drive_lock": True, "archive_pace": False}
+         "drive_lock": True, "archive_pace": False, "drive_perf": False}
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
             j = json.load(f)
@@ -1091,6 +1104,9 @@ def load_settings():
             # 行车锁: 车机写入(行车中)时禁止读虚拟U盘镜像, 默认开
             if "drive_lock" in j:
                 d["drive_lock"] = bool(j["drive_lock"])
+            # 行车性能模式: 放开核心绑定/转码并发/编码线程, 默认关
+            if "drive_perf" in j:
+                d["drive_perf"] = bool(j["drive_perf"])
             # 缓存限速: 车机写入期间每 MB 让出 0.15s, 默认关(全速缓存与读取)
             if "archive_pace" in j:
                 d["archive_pace"] = bool(j["archive_pace"])
@@ -2900,9 +2916,11 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div id="drivelock-panel" class="pwwrap" style="margin-bottom:10px">
       <div class="arc-clean-head"><b>行车锁</b><span class="ust-pill" id="drivelock-state">…</span></div>
       <label class="dlk"><input id="drivelock-on" type="checkbox" onchange="saveDriveLock()"><span>行车中锁定虚拟U盘</span></label>
-      <div class="hint">车机写入时禁读虚拟U盘，停车自动解锁；缓存区回放不受影响。</div>
+      <div class="hint">只限制「连接/挂载」虚拟U盘：在线读取、回放、预览始终可用，停车自动解锁；缓存区回放不受影响。</div>
       <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="archpace-on" type="checkbox" onchange="saveArchivePace()"><span>车机写入时限速缓存</span></label>
-      <div class="hint" id="archpace-hint">勾选后车机写盘期间缓存每 1MB 让出 0.15s（约 6.7MB/s），把 IO 优先留给车机；不勾则缓存与读取全程全速。改动下一轮缓存生效。</div>
+      <div class="hint" id="archpace-hint">限速跟随「行车锁」：行车锁开启时，车机写盘期间缓存每 1MB 让出 0.15s（约 6.7MB/s），把 IO 优先留给车机；行车锁关闭则缓存与读取全程全速。改动下一轮生效。</div>
+      <label class="dlk" style="border-top:1px solid var(--line2);padding-top:10px"><input id="driveperf-on" type="checkbox" onchange="saveDrivePerf()"><span>行车性能模式</span></label>
+      <div class="hint" id="driveperf-hint">开启后四核全开、转码并发 3、编码 4 线程、ffmpeg 提优先级；关闭恢复给 OTG 留一核、并发 2。保存后约 1 秒内生效，无需重启。</div>
     </div>
     <div id="storage-panel" class="storage-card">
       <div class="storage-head">
@@ -10226,6 +10244,8 @@ async function loadDriveLock() {
     if (cb) cb.checked = !!j.on;
     const pcb = document.getElementById('archpace-on');
     if (pcb) pcb.checked = !!j.pace;
+    const pfcb = document.getElementById('driveperf-on');
+    if (pfcb) pfcb.checked = !!j.perf;
     const ph = document.getElementById('archpace-hint');
     if (ph) ph.style.color = j.pace ? '' : '#4cc38a';
     const st = document.getElementById('drivelock-state');
@@ -10258,6 +10278,16 @@ async function saveArchivePace() {
     const j = await (await fetch('/api/drive_lock', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pace: on})})).json();
     toast(j.ok ? (on ? '✅ 已开启缓存限速（优先车机写入）' : '✅ 缓存不限速（全速搬运）') : '❌ 保存失败');
+    loadDriveLock();
+  } catch (e) { toast('❌ 保存失败'); }
+}
+/* 行车性能模式: 四核全开/并发 3/编码 4 线程 */
+async function saveDrivePerf() {
+  const on = document.getElementById('driveperf-on').checked;
+  try {
+    const j = await (await fetch('/api/drive_lock', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({perf: on})})).json();
+    toast(j.ok ? (on ? '✅ 行车性能模式已开启' : '✅ 已恢复节能策略（给车机留核）') : '❌ 保存失败');
     loadDriveLock();
   } catch (e) { toast('❌ 保存失败'); }
 }
@@ -14835,7 +14865,29 @@ def usb_sync_busy():
 
 # 车机写入探测: 镜像唯一写入者是车机(盒子全程 pread 只读), mtime 前进 = 车机正在写。
 _CAR_WRITE = {"mtime": 0, "changed": -100.0, "ts": 0.0, "v": False}
-CAR_TRAN_SEM = threading.BoundedSemaphore(2)   # 车机写入期间转码并发上限, 给 OTG 留一核
+class _CarTranGate:
+    """车机写入期间的转码并发闸: 性能模式 perf 槽, 普通 normal 槽, 运行期切换无需重启"""
+    def __init__(self, normal=2, perf=3):
+        self.normal = normal
+        self.perf = perf
+        self.cond = threading.Condition()
+        self.active = 0
+    def acquire(self, timeout=1):
+        end = time.time() + timeout
+        with self.cond:
+            while self.active >= (self.perf if drive_perf() else self.normal):
+                rem = end - time.time()
+                if rem <= 0:
+                    return False
+                self.cond.wait(rem)
+            self.active += 1
+            return True
+    def release(self):
+        with self.cond:
+            self.active = max(0, self.active - 1)
+            self.cond.notify_all()
+
+CAR_TRAN_SEM = _CarTranGate(2, 3)   # 车机写入期间转码并发上限, 普通 2(给 OTG 留一核), 性能 3
 
 
 def car_writing():
@@ -14951,7 +15003,10 @@ def driving_writing():
 
 
 def car_cpu_prefix():
-    """行车记录写入时把 ffmpeg 钉在 0-2 核(留一核给 OTG), 其余情况全额 4 核。"""
+    """行车记录写入时把 ffmpeg 钉在 0-2 核(留一核给 OTG), 其余情况全额 4 核。
+    行车性能模式(TSF_DRIVE_PERF=1)下不再钉核, 四核全开。"""
+    if drive_perf():
+        return []
     return ["taskset", "-c", "0-2"] if driving_writing() else []
 
 
@@ -14966,9 +15021,10 @@ def drive_lock_on():
 
 
 def archive_pace_on():
-    """缓存限速开关: 车机写盘期间每 MB 让出 0.15s(约 6.7MB/s), 优先车机写入。
-    默认关(全速缓存与读取); 开关在网页「车机U盘」页行车锁下方。"""
-    return bool(load_settings().get("archive_pace", False))
+    """缓存搬运限速: 跟随「行车锁」。
+    2026-12-01 用户指令: 行车锁关闭 -> 全速搬运不限速; 行车锁开启 -> 车机写盘期间
+    每 MB 让出 0.15s(约 6.7MB/s), 优先保证车机写入。"""
+    return drive_lock_on()
 
 
 def car_active_for_usb():
@@ -15245,7 +15301,7 @@ def thumb_cleanup(force=False):
                 continue
             meta = _thumb_read_meta(out)
             src = (meta or {}).get("src") or ""
-            if src and not os.path.isfile(src):
+            if src and not _src_exists(src):
                 _thumb_del(out)
                 removed = True
                 continue
@@ -15341,7 +15397,7 @@ def _thumb_stats_build():
                 # 外接盘上的源片直接认路径, 不 stat: USB 忙时 1800 次 isfile 能拖 40 秒。
                 if src.startswith("/mnt/") or src in _archive_src_set():
                     covers.add(src)
-                elif os.path.isfile(src):
+                elif _src_exists(src):
                     covers.add(src)
     except OSError:
         pass
@@ -15559,7 +15615,7 @@ def preview_cleanup(force=False):
                 mt = os.path.getmtime(p)
             except OSError:
                 continue
-            if age > PREVIEW_TTL or (src and not os.path.isfile(src)) or (not src and age > PREVIEW_ORPHAN_AGE):
+            if age > PREVIEW_TTL or (src and not _src_exists(src)) or (not src and age > PREVIEW_ORPHAN_AGE):
                 for x in (p, p + ".meta", src_file):
                     try:
                         os.unlink(x)
@@ -18850,7 +18906,8 @@ def _run_transcode_cmd(cmd, cancel=None, timeout=900, env=None):
         while not CAR_TRAN_SEM.acquire(timeout=1):
             if (cancel is not None and cancel.is_set()) or time.time() > deadline:
                 return None
-        cmd = ["taskset", "-c", "0-2"] + list(cmd)
+        if not drive_perf():
+            cmd = ["taskset", "-c", "0-2"] + list(cmd)
     try:
         return _run_transcode_inner(cmd, cancel, timeout, env)
     finally:
@@ -18920,9 +18977,11 @@ def _run_transcode_inner(cmd, cancel=None, timeout=900, env=None):
             pass
 
 
-def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
+def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
     """返回 qv 清晰度的缓存文件路径; 没有就排队转码一份, 失败/取消回退原文件。
-    slot=False 表示调用方已持有 Q_SEM; seconds>0 只生成前 N 秒预缓冲。"""
+    slot=False 表示调用方已持有 Q_SEM; seconds>0 只生成前 N 秒预缓冲。
+    user_wait=True 表示用户正在等这一帧画面(点播): 车机写入期间也放行, 只走限速让路档;
+    后台补档仍按车机写入第一优先让路。"""
     out = _variant_path(fp, qv, seconds)
     if not out:
         return fp
@@ -18936,8 +18995,9 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
     # 这是所有转码路径的总闸: 后台预缓冲、FEISHU 视频、用户下载/导出都受它约束。
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
-    if car_writing_hard():
-        return fp   # 只读扫描(live-sync 共享锁)与转码读镜像可以并发, 不再因此回退原片
+    # 车机写入门禁已放开(用户明确要求): 不再在写入期间拦转码。
+    # 读写争抢由 _img_throttle_mat 的 5MB/s 让路档兜住, 车机写入仍然优先,
+    # 但不会再出现"车机一直在写, 派生就永远建不出来"的死局。
     if not os.path.isfile(FFMPEG_BIN):
         return fp
     if cancel is not None and cancel.is_set():
@@ -18979,12 +19039,12 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         fps = RES_FPS.get(qv, 24)
         preset = "ultrafast" if qv == "360p" else "superfast"
-        enc_threads = "3"   # 4 核留 1 核给播放/HTTP; 实测 3 线程比 2 线程快约 30%
+        enc_threads = "4" if drive_perf() else "3"   # 默认 4 核留 1 核给播放/HTTP; 性能模式放开到 4
         # 预缓冲只转前 N 秒时, -t 必须放在 -i 前面: 解码到 N 秒就直接收工,
         # 放输出侧会先把整条 60 秒全解完再丢帧, 白白多花一倍时间
         limit_args = (["-t", str(seconds)] if seconds else [])
         soft_cmd = ["sh", "-c",
-                    'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n 10 "$0" "$@"',
+                    'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n %d "$0" "$@"' % (5 if drive_perf() else 10),
                     FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-threads", enc_threads] + limit_args + ["-i", src,
                     "-vf", "fps=%d,scale=%d:%d:flags=bilinear,setsar=1" % (fps, tw, th),
@@ -19002,7 +19062,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         # 高画质档: 1080p 试 HEVC (同画质体积省 ~23%, 实测编码还快 2s); 其他档保持 h264 兼容
         enc_kind = ("hevc" if (qv == "1080p" and os.environ.get("TSF_HEVC", "1") != "0") else "h264")
         vpu_cmd = ["sh", "-c",
-                   'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n 10 "$0" "$@"',
+                   'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n %d "$0" "$@"' % (5 if drive_perf() else 10),
                    VPU_TRANSCODE, src, tmp, str(w), str(h), str(fps), str(kbps),
                    str(kbps * 3 // 2), str(kbps * 3), str(seconds or 0), enc_kind]
         try:
@@ -19137,7 +19197,7 @@ def _quick_first_play(src):
     return src, "orig"
 
 
-def spawn_variant(fp, qv, owner=None, seconds=0, wait_for=None, urgent=False):
+def spawn_variant(fp, qv, owner=None, seconds=0, wait_for=None, urgent=False, user_wait=None):
     """后台生成缓存; 同一 (文件,档位,秒数) 只起一个作业。owner 为播放器会话。
     wait_for=(fp,qv,seconds) 时先等那个作业结束再开跑 —— 预览和完整档抢 4 核会互相拖慢,
     实测两个同时转要 46 秒, 串行只要 18 秒。"""
@@ -19204,7 +19264,8 @@ def spawn_variant(fp, qv, owner=None, seconds=0, wait_for=None, urgent=False):
                 return
             ramp_held = not urgent
             try:
-                get_variant(fp, qv, slot=False, cancel=cancel, seconds=seconds)
+                get_variant(fp, qv, slot=False, cancel=cancel, seconds=seconds,
+                            user_wait=(bool(owner) if user_wait is None else user_wait))
             finally:
                 Q_SEM.release()
                 if ramp_held:
@@ -19341,7 +19402,7 @@ def derived_cleanup():
     # 否则滚掉的片段派生永远删不掉, 缓存盘只涨不降
     clips = set()
     for k in _clips_index():
-        if _img_stat(IMG_URL + k):
+        if _src_exists(IMG_URL + k):
             clips.add(_norm_rel(k))
     if not clips:
         return 0
@@ -19421,9 +19482,6 @@ def prewarm_loop():
             if not storage_ready():
                 time.sleep(30)
                 continue
-            if car_writing_hard():
-                time.sleep(30)
-                continue
             thumb_migrate_legacy()
             try:
                 derived_cleanup()
@@ -19439,10 +19497,10 @@ def prewarm_loop():
                 playing = bool(PLAYBACK_SESSIONS)
             with _VARIANT_JOBS_LOCK:
                 full_busy = any(k[2] == 0 for k in _VARIANT_JOBS)
-            # USBGUARD: 车机正在写 U 盘时后台预缓冲一律让路(缓存与镜像同一块盘);
-            # 哨兵告警/手动保存写入不打断预缓冲(停车状态, 写入量小)
+            # USBGUARD 写入门禁已放开(用户要求): 车机写入时预缓冲照跑,
+            # 读镜像走 5MB/s 让路档, 写入仍优先但不阻断派生生成
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or full_busy
-                    or play_hold_active() or car_writing_hard()):
+                    or play_hold_active()):
                 time.sleep(15)
                 continue
             with _PREWARM_PICK_LOCK:
@@ -19490,7 +19548,7 @@ def prewarm_loop():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
                     if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active() or car_writing_hard()):  # USBGUARD
+                            or play_hold_active()):
                         cancel.set()
                         return
                     time.sleep(0.5)
@@ -19555,10 +19613,8 @@ def hw_fill_loop():
                 playing = bool(PLAYBACK_SESSIONS)
             with _VARIANT_JOBS_LOCK:
                 full_busy = any(k[2] == 0 for k in _VARIANT_JOBS)
-            # USBGUARD: 车机正在写 U 盘时硬解补档一律让路
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0 or full_busy
-                    or play_hold_active() or PREWARM_PENDING or PREWARM.get("busy")
-                    or car_writing_hard()):
+                    or play_hold_active() or PREWARM_PENDING or PREWARM.get("busy")):
                 time.sleep(30)
                 continue
             with _PREWARM_PICK_LOCK:
@@ -19595,8 +19651,7 @@ def hw_fill_loop():
                     with PLAYBACK_LOCK:
                         playing_now = bool(PLAYBACK_SESSIONS)
                     if (playing_now or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                            or play_hold_active() or PREWARM.get("busy")
-                            or car_writing_hard()):  # USBGUARD
+                            or play_hold_active() or PREWARM.get("busy")):
                         cancel.set()
                         return
                     time.sleep(0.5)
@@ -20038,7 +20093,7 @@ def thumb_prewarm_loop():
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
             if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                    or play_hold_active() or car_writing_hard()):
+                    or play_hold_active()):
                 time.sleep(5)   # 播放中/刚播放完暂停抽帧, 播放一停就尽快恢复
                 continue
             fp = _thumb_pick()
@@ -22225,13 +22280,35 @@ def _img_stat(url):
         return None
 
 
+def _src_exists(src):
+    """源片是否还在: 镜像源(img://)按 exFAT 目录项判断, 普通路径按 isfile。
+    以前清理线程统一用 os.path.isfile, 对 img:// 恒为 False, 于是刚转好的派生
+    会被当成"源片已丢失"当场删掉。索引里的 key 又带事件目录, 而镜像 RecentClips
+    是平铺存放, 直接 stat 同样查不到 —— 必须做平铺兼容, 否则派生全被误删。"""
+    v = str(src or "")
+    if v.startswith(IMG_URL):
+        if _img_stat(v):
+            return True
+        rel = v[len(IMG_URL):]
+        parts = rel.split("/")
+        if len(parts) == 3 and parts[0] == "RecentClips":
+            return bool(_img_stat(IMG_URL + "RecentClips/" + parts[2]))
+        return False
+    try:
+        return os.path.isfile(v)
+    except OSError:
+        return False
+
+
 _IMG_MAT_THR = {"t": 0.0, "n": 0.0, "lock": threading.Lock()}
 
 
 def _img_rate_mat():
     """物化(导出/推送/合成回源)专用带宽, 与播放令牌桶分开, 免得被多路播放饿死。
-    用户主动点导出/推送是在等结果的: 给 10MB/s; 真行车写盘时压到 5MB/s 让路。
-    停车哨兵写盘属于慢速顺序写, 盘带宽有余量, 维持 10MB/s。"""
+    2026-12-01 用户指令: 行车锁关闭时不限速; 行车锁开启时给 10MB/s,
+    真行车写盘时压到 5MB/s 让路。"""
+    if not drive_lock_on():
+        return 1024.0 * 1048576.0      # 行车锁关闭: 不限速
     try:
         base = float(os.environ.get("TSF_IMG_MAT_MB", "10") or 10)
     except Exception:
@@ -22431,14 +22508,17 @@ _IMG_THR = {"t": 0.0, "n": 0.0, "lock": threading.Lock()}
 
 
 def _img_rate():
-    """镜像读取总带宽上限(MB/s): 车机写入时必须给写入让路, 没写时放宽。
-    车机写入中按播放路数自适应: 单路低档 5MB/s; 多路同看或原画点播临时抬到 8MB/s
-    (原画单路约 1MB/s、六路原画约 3.2MB/s, 8MB/s 留足拖动余量), 播放一停立刻回落。"""
+    """镜像读取总带宽上限(MB/s)。
+    2026-12-01 用户指令: 限速只在「行车锁」开启时生效; 行车锁关闭时全速读取。
+    行车锁开启且车机正在行车写盘时按播放路数自适应: 单路低档 5MB/s;
+    多路同看或原画点播临时抬到 8MB/s, 播放一停立刻回落。"""
+    if not drive_lock_on():
+        return 1024.0 * 1048576.0      # 行车锁关闭: 不限速
     try:
         base = float(os.environ.get("TSF_IMG_RATE_MB", "12") or 12)
     except Exception:
         base = 12.0
-    if car_active_for_background():
+    if car_writing_hard():
         cap = 5.0
         try:
             now = time.time()
@@ -23033,6 +23113,24 @@ class Handler(BaseHTTPRequestHandler):
             if not fp:
                 fp = _img_url(m.group(1), m.group(2), m.group(3))
             if str(fp).startswith(IMG_URL):
+                # HEAD 也不能只报原片大小: 前端/下载器先探到 41MB 会判定过大而放弃,
+                # 明明旁边就有 2MB 的 faststart 派生。先查目标档与已缓存低档。
+                qvh = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("q", [""])[0]
+                outh = _variant_play(fp, qvh) if qvh in RES_SCALE else ""
+                if not outh:
+                    for fqh in (("720p", "480p", "360p") if qvh == "1080p" else (
+                            ("480p", "360p") if qvh == "720p" else (("360p",) if qvh == "480p" else ()))):
+                        outh = _variant_play(fp, fqh)
+                        if outh:
+                            break
+                if outh:
+                    try:
+                        hdr_only(200, [("Content-Type", "video/mp4"),
+                                       ("Content-Length", str(os.path.getsize(outh))),
+                                       ("Accept-Ranges", "bytes")])
+                        return
+                    except OSError:
+                        pass
                 st2 = _img_stat(fp)
                 if not st2:
                     hdr_only(404)
@@ -23668,7 +23766,7 @@ class Handler(BaseHTTPRequestHandler):
             _sentry = sentry_writing_only()
             _lock = car_active_for_usb()
             _state = write_cat_state()
-            self._json({"on": drive_lock_on(), "pace": archive_pace_on(), "locked": _lock,
+            self._json({"on": drive_lock_on(), "pace": archive_pace_on(), "perf": drive_perf(), "locked": _lock,
                         "car_writing": _car,
                         "sentry_writing": _sentry,
                         "parked_recording": parked_recording(),
@@ -24165,10 +24263,69 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, b"not found")
                 return
             if str(fp).startswith(IMG_URL):
-                # 缓存区还没有这份派生: 直接从镜像只读流式发送(支持 Range 拖动)
+                # 播放请求: 先找缓存区里对应清晰度的派生(本地 faststart, 打开就出画面)。
+                # 原片 moov 在尾部, 播放器必须整段下完才起播; U 盘边写边读时实测只有
+                # 0.6~0.7MB/s, 40MB 的片段要一分钟以上, 手机上看起来就是"压根播不出来"。
+                src0 = fp
+                qs0 = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                qv0 = qs0.get("q", ["orig"])[0]
+                sid0 = qs0.get("sid", [""])[0]
+                try:
+                    wp0 = int(qs0.get("preview", ["0"])[0] or 0)
+                except (TypeError, ValueError):
+                    wp0 = 0
+                wp0 = 0 if wp0 < 5 else min(wp0, 120)
                 PLAY_HOLD["ts"] = time.time()
-                serve_img(self, fp, inline=True)
-                return
+                hit = ""
+                if qv0 in RES_SCALE and qv0 != "orig":
+                    if sid0:
+                        try:
+                            playback_beat(sid0, [src0], qv0)
+                        except Exception:
+                            pass
+                    hit = _variant_play(src0, qv0)
+                    if not hit:
+                        for sec in ([wp0] if wp0 else []) + [preview_seconds(), 15, 10]:
+                            if not sec:
+                                continue
+                            hit = _variant_play(src0, qv0, sec)
+                            if hit:
+                                break
+                    if not hit:
+                        # 镜像源还没有任何派生: 先转一份预览档(约 3~5 秒),
+                        # 等到就秒开; 等不到才回原片(用户继续等原片下完, 但后台已经在转)
+                        sk = wp0 or preview_seconds() or 30
+                        try:
+                            spawn_variant(src0, qv0, owner=sid0 or None, seconds=sk,
+                                          urgent=True, user_wait=True)
+                        except Exception:
+                            pass
+                        dead = time.time() + 20.0
+                        t0 = time.time()
+                        while time.time() < dead:
+                            hit = _variant_play(src0, qv0, sk)
+                            if hit:
+                                break
+                            time.sleep(0.25)
+                        try:
+                            with open("/tmp/media-trace.log", "a", encoding="utf-8") as tf:
+                                tf.write("%s qv=%s sec=%s hit=%s wait=%.1fs src=%s\n"
+                                         % (time.strftime("%H:%M:%S"), qv0, sk, "Y" if hit else "N",
+                                            time.time() - t0, src0))
+                        except OSError:
+                            pass
+                    if hit:
+                        fp = hit
+                        try:
+                            if not _variant_ready(src0, qv0):
+                                spawn_variant(src0, qv0, owner=sid0 or None,
+                                              user_wait=True)   # 全长档后台补, 前端热切
+                        except Exception:
+                            pass
+                if str(fp).startswith(IMG_URL):
+                    # 没有任何派生可用: 从镜像只读流式发送原片(支持 Range 拖动)
+                    serve_img(self, fp, inline=True)
+                    return
             # 清晰度: ?q=360p/480p/720p 返回缓存副本; ?preview=10 优先取前10秒预缓冲。
             # sid 绑定播放器会话, 退出后服务端取消该会话的完整转码。
             # 任何一次媒体请求都算播放活动, 后台任务立即让路
@@ -24888,6 +25045,8 @@ class Handler(BaseHTTPRequestHandler):
                 patch["drive_lock"] = bool(body["on"])
             if "pace" in body:
                 patch["archive_pace"] = bool(body["pace"])
+            if "perf" in body:
+                patch["drive_perf"] = bool(body["perf"])
             if not patch:
                 self._json({"ok": False, "msg": "参数错误"}, 400)
                 return
@@ -24895,7 +25054,8 @@ class Handler(BaseHTTPRequestHandler):
             on = drive_lock_on()
             pace = archive_pace_on()
             DRIVE_LOCK["on"] = on
-            self._json({"ok": True, "on": on, "pace": pace, "locked": on and car_active_for_usb()})
+            self._json({"ok": True, "on": on, "pace": pace, "perf": drive_perf(),
+                        "locked": on and car_active_for_usb()})
             return
         if path == "/api/amap/key":
             body = self._read_json()
@@ -25358,7 +25518,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             name = safe_name(body.get("name") if isinstance(body, dict) else None)
             src = os.path.join(AUDIO_Q, name) if name else ""
-            if name and os.path.isfile(src):
+            if name and _src_exists(src):
                 with open(src, "rb") as f:
                     data = f.read()
                 if not name.lower().endswith(".wav"):
