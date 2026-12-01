@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.189"
+APP_VERSION = "3.2.191"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -3616,7 +3616,21 @@ function playModeLabel() {
   if (playMode === 'composite') return '始终服务端合成';
   return '自动 · ' + (netKindSrv === 'lan' ? '局域网六路原生' : (netKindSrv ? '远程服务端合成' : '检测中…'));
 }
-let ovModeOv = null;   /* 用户在总览胶囊上手动切的模式: null=跟随自动, 'native'=强制原生, 'comp'=强制合成 */
+const OV_MODE_KEY = 'tsf_ov_mode';
+function ovLoadMode() {
+  try {
+    const m = String(localStorage.getItem(OV_MODE_KEY) || '');
+    return (m === 'native' || m === 'comp') ? m : null;
+  } catch (e) { return null; }
+}
+function ovSaveMode(m) {
+  ovModeOv = (m === 'native' || m === 'comp') ? m : null;
+  try {
+    if (ovModeOv) localStorage.setItem(OV_MODE_KEY, ovModeOv);
+    else localStorage.removeItem(OV_MODE_KEY);
+  } catch (e) {}
+}
+let ovModeOv = ovLoadMode();   /* 用户手动切的模式: null=跟随自动, 'native'=强制原生, 'comp'=强制合成 */
 function wantComposite(n) {
   if (n < 2 || compositeFallback) return false;
   if (ovModeOv === 'native') return false;
@@ -3807,6 +3821,10 @@ function setPlayMode(mode) {
   if (['auto', 'native', 'composite'].indexOf(mode) < 0) mode = 'auto';
   playMode = mode; compositeFallback = false;
   try { localStorage.setItem(PLAY_MODE_KEY, mode); } catch (e) {}
+  /* 设置页选了模式, 总览胶囊也要跟着记住, 刷新后不能又跳回自动 */
+  if (mode === 'native') ovSaveMode('native');
+  else if (mode === 'composite') ovSaveMode('comp');
+  else ovSaveMode(null);
   dbgLoad();
   toast('✅ 播放模式: ' + playModeLabel());
   if (cur) renderClip();
@@ -3877,6 +3895,9 @@ function closeQ() {
 document.addEventListener('click', closeQ);
 function setQuality(q) {
   closeQ();
+  /* 手动选档就是固定档: 刷新后仍然用这一档, 不再被「按网络自动」覆盖成 360p */
+  qMode = q;
+  try { localStorage.setItem(Q_MODE_KEY, q); } catch (e) {}
   if (q === curQ) return;
   curQ = q; localStorage.setItem(Q_STORE_KEY, q);
   renderQSel();
@@ -4311,7 +4332,7 @@ function ovToggleMode(e) {
   const comp = !!(vs[0] && vs[0]._composite);
   const n = vs[0] ? ((+vs[0]._nativeN) || vs.length) : 6;
   const toComp = !comp;
-  ovModeOv = toComp ? 'comp' : 'native';
+  ovSaveMode(toComp ? 'comp' : 'native');
   compositeFallback = false;      /* 手动切合成时不要再被上一次失败卡住 */
   compositeGen++;
   /* 先把按钮本身翻过去再重建播放器: 重建慢/失败时也能立刻看到点了有反应 */
@@ -4425,7 +4446,7 @@ function ovNoProgressRecover() {
   if (curVs[0] && curVs[0]._composite) {
     /* 合成卡住只提示, 不替用户切回原生 */
     ovBadge('合成 8 秒无画面, 可切六路原生', true,
-      () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+      () => { ovSaveMode('native'); compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
     try { toast('服务端合成 8 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
     ovResetNoProg();
     return;
@@ -5058,7 +5079,7 @@ function ovBuildGrid(ev, ix) {
             if (vid.readyState < 1 && !compositeFallback) {
               vid._compHinted = true;
               ovBadge('合成 20 秒无画面, 可切六路原生', true,
-                () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+                () => { ovSaveMode('native'); compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
               try { toast('服务端合成 20 秒没有画面, 建议手动切回六路原生'); } catch (e) {}
             }
           }, 20000);
@@ -5515,7 +5536,7 @@ function ovBind() {
     if (v._composite && !compositeFallback && !v._compHinted) {
       v._compHinted = true;
       ovBadge('合成加载失败, 可切六路原生', true,
-        () => { compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
+        () => { ovSaveMode('native'); compositeFallback = true; ovBuildGrid(ovEv, ovClipIx); });
       try { toast('服务端合成加载失败, 建议手动切回六路原生'); } catch (err) {}
       return;
     }
@@ -7200,7 +7221,8 @@ function lvBigPlay(ev) {
 
 /* 全景取流模式: 服务端合成(盒子一条流) / 每路原生(浏览器各拉一条)
    用户可在准实时浏览标题栏那颗胶囊上点一下切换 */
-let liveForceNative = false;
+const LIVE_MODE_KEY = 'tsflive_native';
+let liveForceNative = localStorage.getItem(LIVE_MODE_KEY) === '1';
 function lvModeSync(kind, n) {
   const b = document.getElementById('lv-mode');
   if (!b) return;
@@ -7221,6 +7243,7 @@ function lvToggleMode(ev) {
   const list = liveVidsForMode();
   if (list.length < 2) return;
   liveForceNative = !liveForceNative;
+  try { localStorage.setItem(LIVE_MODE_KEY, liveForceNative ? '1' : '0'); } catch (e) {}
   liveCompFallback = false;            /* 切回合成时清掉自动回退标记, 否则永远停留在原生 */
   if (liveEv) renderLive(liveEv);
 }
@@ -22563,9 +22586,18 @@ def _img_stat(url):
     s = _img_src()
     if not s or not str(url).startswith(IMG_URL):
         return None
+    rel = url[len(IMG_URL):]
     try:
-        return s.stat(url[len(IMG_URL):])
+        return s.stat(rel)
     except Exception:
+        # 索引里的 RecentClips 带事件目录, 镜像里实际是平铺文件;
+        # 不做平铺兜底的话, 预缓冲会认为所有行车记录都不存在, 永远跳过它们。
+        parts = [x for x in rel.split("/") if x]
+        if len(parts) == 3 and parts[0] == "RecentClips":
+            try:
+                return s.stat("RecentClips/" + parts[2])
+            except Exception:
+                pass
         return None
 
 
