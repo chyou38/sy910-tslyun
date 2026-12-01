@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.118"
+APP_VERSION = "3.2.119"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -13272,6 +13272,10 @@ def _usb_guard_recover(reason, otg, want_replug=False, want_media=False, allow_f
                 _usb_guard_log("hot export failed: %s" % detail)
         else:
             detail = "LUN 已挂载"
+        if want_media and car_writing():
+            _usb_guard_log("skip media cycle: 车机正在写盘")
+            detail = (detail + "; " if detail else "") + "车机正在写盘, 跳过介质重插"
+            want_media = False
         if want_media:
             mok, mdetail = _usb_guard_media_cycle()
             ok = bool(ok and mok)
@@ -13374,8 +13378,11 @@ def _usb_guard_tick():
             cn = int(USB_GUARD["silent_n"] or 0)
             sa = float(USB_GUARD["silent_at"] or 0.0)
             ca = float(USB_GUARD["connect_at"] or 0.0)
-        start = max(ca or 0.0, float(_CAR_WRITE.get("changed") or 0.0), now - 900.0)
-        if (not car_writing()) and (now - start) >= 240 and (now - sa) >= 600 and cn < 3:
+        cw = float(_CAR_WRITE.get("changed") or 0.0)
+        if cw < now - 600:
+            cw = 0.0                 # 十分钟以上没写过, 不算「近期写入」, 不能拿旧 mtime 当起点
+        start = max(ca, cw)          # 起点取「本次连上」与「最近一次真实写入」中较晚的
+        if ca > 0 and (not car_writing()) and (now - start) >= 240 and (now - sa) >= 600 and cn < 3:
             with USB_GUARD_LOCK:
                 USB_GUARD["silent_n"] = cn + 1
                 USB_GUARD["silent_at"] = now
