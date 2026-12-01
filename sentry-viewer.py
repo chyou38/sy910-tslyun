@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.109"
+APP_VERSION = "3.2.110"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1627,6 +1627,10 @@ body.ovmode .ovplay { display:block; position:-webkit-sticky; position:sticky; t
 .ovb { flex:0 0 auto; font-size:10.5px; line-height:1; padding:3px 8px; border-radius:8px;
   color:var(--muted); background:var(--panel2); border:1px solid var(--line2); }
 .ovb.ok { color:#6fd3a5; border-color:rgba(76,195,138,.35); background:rgba(76,195,138,.1); }
+/* 总览顶部的取流模式: 可点的胶囊, 绿=盒子合成一条流, 橙=每路原生 */
+.ovmode { cursor:pointer; font:inherit; font-size:10.5px; line-height:1; padding:3px 8px; border-radius:8px;
+  color:#6fd3a5; border:1px solid rgba(76,195,138,.35); background:rgba(76,195,138,.1); font-weight:700; }
+.ovmode.nat { color:#ffd7a8; border-color:rgba(214,160,90,.4); background:rgba(214,160,90,.12); }
 .ovqtop { flex:0 0 auto; font-size:10.5px; line-height:1; padding:3px 8px; border-radius:8px; cursor:pointer;
   color:#7ee0a8; background:#123a24; border:1px solid #2e6b45; font-variant-numeric:tabular-nums; }
 .ovqtop.hi { color:#9df2bd; font-weight:700; }
@@ -2581,6 +2585,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <button class="ovback" id="ovback" onclick="closeOvFull()">‹ 返回</button>
     <span class="ovk" id="ovcat">哨兵总览</span>
     <span class="ovt" id="ovt">最新记录</span>
+    <button class="ovb ovmode" id="ovmode" onclick="ovToggleMode(event)" title="点击切换 服务端合成 / 六路原生">服务端合成</button>
     <span class="ovb" id="ovb"></span>
     <button class="ovqtop" id="ovq" onclick="ovCycleQ()" title="切换播放画质">360p</button>
   </div>
@@ -3607,8 +3612,11 @@ function playModeLabel() {
   if (playMode === 'composite') return '始终服务端合成';
   return '自动 · ' + (netKindSrv === 'lan' ? '局域网六路原生' : (netKindSrv ? '远程服务端合成' : '检测中…'));
 }
+let ovModeOv = null;   /* 用户在总览胶囊上手动切的模式: null=跟随自动, 'native'=强制原生, 'comp'=强制合成 */
 function wantComposite(n) {
   if (n < 2 || compositeFallback) return false;
+  if (ovModeOv === 'native') return false;
+  if (ovModeOv === 'comp') return true;
   if (playMode === 'composite') return true;
   if (playMode === 'native') return false;
   return !(isLanNet || netKindSrv === 'lan');
@@ -4265,6 +4273,30 @@ function ovModeBadge() {
   return (vs.length && vs[0]._composite) ? '服务端合成 · 1 条流' : (vs.length + ' 路同步');
 }
 let ovBadgeAct = null;
+/* 总览顶部胶囊: 显示当前取流方式, 点一下在 服务端合成 / 六路原生 之间互切 */
+function ovModeSync() {
+  const b = document.getElementById('ovmode');
+  if (!b) return;
+  const vs = ovVids();
+  const comp = !!(vs[0] && vs[0]._composite);
+  const n = vs[0] ? ((+vs[0]._nativeN) || vs.length) : 0;
+  b.classList.toggle('nat', !comp);
+  b.style.display = (n >= 2) ? '' : 'none';    /* 单路没有合成/原生之分, 藏掉 */
+  if (!n) return;
+  b.textContent = comp ? '服务端合成' : (n >= 5 ? '六路原生' : n + ' 路原生');
+  b.title = comp ? '当前: 盒子合成一条流(上行只占一路) — 点一下改成每路原生'
+                 : '当前: 每路各拉一条原生(上行占用高) — 点一下改回服务端合成';
+}
+function ovToggleMode(e) {
+  if (e) { try { e.stopPropagation(); e.preventDefault(); } catch (err) {} }
+  const vs = ovVids();
+  const comp = !!(vs[0] && vs[0]._composite);
+  ovModeOv = comp ? 'native' : 'comp';
+  compositeFallback = false;      /* 手动切合成时不要再被上一次失败卡住 */
+  compositeGen++;
+  if (ovEv) ovBuildGrid(ovEv, ovClipIx || 0);
+  try { toast(comp ? '已切成六路原生: 每路各拉一条' : '已切成服务端合成: 盒子一条流'); } catch (err) {}
+}
 function ovBadge(txt, ok, act) {
   const b = document.getElementById('ovb');
   if (!b) return;
@@ -4803,7 +4835,7 @@ function ovSetQuality(q, opts) {
         try { v.currentTime = Math.min(at, Math.max(0, (v.duration || 0) - 0.3)); } catch (e) {}
         try { v.playbackRate = ovRateVal; } catch (e) {}
         if (playing || ovWantPlay) v.play().catch(() => {});
-        if (--left <= 0) { clearTimeout(watchdog); ovBadge(ovModeBadge(), true); }
+        if (--left <= 0) { clearTimeout(watchdog); ovModeSync(); ovBadge('', true); }
       });
       v.addEventListener('error', function eh() { v.removeEventListener('error', eh); if (v.readyState < 1) ovKickVid(v); });
     };
@@ -4986,7 +5018,8 @@ function ovBuildGrid(ev, ix) {
       vid._base = ''; vid._qswapped = false; vid._composite = false;
     }
   });
-  ovBadge(vids.length ? (compOn ? '服务端合成 · 1 条流' : (vids.length + ' 路同步')) : '', !!vids.length);
+  ovModeSync();
+  ovBadge(vids.length ? (compOn ? '1 条流' : '') : '', !!vids.length);
   /* 时间轴: 段数用于把进度条拉成整条视频的总长 */
   ovTL.n = groupVideos((ev && ev.videos) || []).length || 1;
   ovRenderClips(ev, ix || 0);

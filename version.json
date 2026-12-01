@@ -1,15 +1,15 @@
 {
-  "version": "3.2.109",
+  "version": "3.2.110",
   "date": "2026-12-01",
   "notes": [
-    "六路原生预览框改为与哨兵总览播放器一致: 固定 16:9 满宽, 六格 3 列 2 行等分填满",
-    "修原生模式框偏小: 不再按片源比例算行高",
-    "四路原生同样 16:9 满框, 2x2 等分",
-    "取流模式胶囊常显(单路直连/服务端合成/六路原生)",
-    "实时预览只保留中间大播放键, 点画面可播/停; 只取片段末尾 15 秒"
+    "哨兵总览顶部新增取流模式胶囊: 绿「服务端合成」/ 橙「六路原生」, 点一下互切(与准实时浏览同一套)",
+    "切换即时重建播放器: 合成=盒子一条流, 原生=每路各拉一条; 单路视角自动隐藏胶囊",
+    "手动切合成会清掉上一次的自动回退标记, 不会被历史失败卡住",
+    "准实时浏览: 六路原生预览框 16:9 满宽(与哨兵总览播放器同尺寸)",
+    "准实时浏览只保留中间大播放键, 点画面可播/停; 只取片段末尾 15 秒"
   ],
   "sha256": {
-    "sentry-viewer.py": "42bb2eb24c8a4ffd04d7e10f9e06f02f0f4256249f723c8ec32b902e3ef56c9b",
+    "sentry-viewer.py": "e7b0b6d828f4ade86afba8a4c9194aa20b76b93705d8ffa49f168f755520ad12",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -28,5 +28,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "5XynxtWTN1iLpv/PT2JW5+z1JU9WD4up5Uzr7E7kCzU1NqII58T3weZDskRbNZ34nCHv7ljgyl/CZHHcwJh1Aw=="
+  "sig": "VNHN7AQbA4zSTu7iHB/cO2q1aoJWfCMbJbNjJGyLDiaPcR8+rR1x16Q3oSWkBXNuQCVlYOyXUvMZF7BrhsiuAA=="
 }
