@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.201"
+APP_VERSION = "3.2.202"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -11024,7 +11024,7 @@ def list_events(force=False):
         agg.setdefault((cat, ev), []).append((fn, st[0] if st else 0))
     for cat in CATS:
         events = []
-        for (c, ev) in sorted([k for k in agg if k[0] == cat], key=lambda k: k[1], reverse=True):
+        for idx, (c, ev) in enumerate(sorted([k for k in agg if k[0] == cat], key=lambda k: k[1], reverse=True)):
             items = sorted(agg[(c, ev)])
             vids = []
             total = 0
@@ -11047,6 +11047,12 @@ def list_events(force=False):
                         meta = json.loads(raw.decode("utf-8", "ignore"))
                 except Exception:
                     meta = {}
+            # RecentClips 最新几条常是车机刚预分配、还没写完 moov 的片段:
+            # 只过滤最新的三条, 避免列表首屏全是点开必报 moov atom not found 的死卡片。
+            if c == "RecentClips" and idx < 3:
+                vids = [v for v in vids if _src_tail_moov(_img_url(c, ev, v["f"]))]
+                if not vids:
+                    continue
             events.append({"name": ev, "videos": vids, "size": total, "meta": amap_enrich(meta)})
         out[cat] = events
     _EVENTS_CACHE.update(t=now, v=out)
@@ -14389,7 +14395,7 @@ def _live_latest_uncached():
     except Exception:
         pass
     for name in sorted({c for c in cands if re.match(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$", c)}, reverse=True):
-        srcs = _event_src_files("RecentClips", name)
+        srcs = _event_playable_srcs("RecentClips", name)
         if not srcs:
             continue
         newest = _event_newest_mtime("RecentClips", name)
@@ -15613,6 +15619,22 @@ def _is_sentry_clip(fp):
     return "/SentryClips/" in str(fp or "").replace("\\", "/")
 
 
+def _thumb_placeholder():
+    """播放/转码正在抢 IO 时的占位封面, 不读原片、不占转码槽。"""
+    p = os.path.join(THUMB_DIR, "_placeholder.jpg")
+    try:
+        if os.path.isfile(p) and os.path.getsize(p) > 0:
+            return p
+        os.makedirs(THUMB_DIR, exist_ok=True)
+        subprocess.run([FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i", "color=c=0x222222:s=320x240:d=1",
+                        "-frames:v", "1", "-q:v", "8", p],
+                       capture_output=True, timeout=10)
+        return p if os.path.isfile(p) and os.path.getsize(p) > 0 else None
+    except Exception:
+        return None
+
+
 def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
     """抽指定秒数那一帧并缓存在数据盘, 返回 jpg 路径; 抽不出来返回 None。
     列表缩略图 (/thumb) 和飞书推送封面共用; kind=list/trigger 用于统计和清理。
@@ -15662,6 +15684,8 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
         return out
     if not gen:
         return None
+    if play_hold_active() and not force:
+        return _thumb_placeholder()
     if (car_writing_hard() and not force and not _is_sentry_clip(fp)
             and not str(fp).startswith(IMG_URL) and "/RecentClips/" in str(fp)):
         return None
@@ -20963,6 +20987,30 @@ def _index_event_map():
     return mp
 
 
+
+def _src_tail_moov(fp):
+    """镜像原片是否含 moov。车机预分配后只写了一半时, 文件大小正常但尾部没有 moov,
+    ffmpeg/浏览器都会报 moov atom not found; 这种片段不能当可播放视频发给前端。"""
+    if not str(fp).startswith(IMG_URL):
+        return True
+    try:
+        st = _img_stat(fp)
+        if not st or st[0] < 4096:
+            return False
+        s = _img_src()
+        rel = str(fp)[len(IMG_URL):]
+        tail = b"".join(s.iter_range(rel, max(0, st[0] - 131072), 131072))
+        head = b"".join(s.iter_range(rel, 0, 65536))
+        return b"moov" in tail or b"moov" in head
+    except Exception:
+        return False
+
+
+def _event_playable_srcs(cat, name):
+    """只保留镜像里已写完(moov 存在)的文件; 缓存区真实文件默认都可信。"""
+    return {f: src for f, src in _event_src_files(cat, name).items()
+            if _src_tail_moov(src)}
+
 def _event_src_files(cat, name):
     """事件片段来源表 {文件名: 源}: 缓存区有真实目录优先用真实文件;
     新架构原片不落缓存区, 否则从镜像清单取 img:// 只读引用。空 dict = 事件不存在。"""
@@ -25248,7 +25296,10 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                 if str(fp).startswith(IMG_URL):
-                    # 没有任何派生可用: 从镜像只读流式发送原片(支持 Range 拖动)
+                    # 没有任何派生可用: 先确认原片已写完(moov); 未写完的返回 404, 别让播放器卡死
+                    if not _src_tail_moov(fp):
+                        self._send(404, b"incomplete clip")
+                        return
                     serve_img(self, fp, inline=True)
                     return
             # 清晰度: ?q=360p/480p/720p 返回缓存副本; ?preview=10 优先取前10秒预缓冲。
