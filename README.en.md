@@ -10,7 +10,7 @@
 
 [中文](README.md) | **English**
 
-**V3.2.165** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for SY910 (RK3528) only.
+**V3.2.170** · A virtual Sentry USB drive · 6-camera synchronized playback · SEI driving telemetry · hardware decode/encode · remote single-stream composite · library · watermarked export — for SY910 (RK3528) only.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.7+](https://img.shields.io/badge/python-3.7%2B-3776AB.svg)](https://www.python.org/)
@@ -84,6 +84,13 @@ This repository serves **SY910 (RK3528) only**, with its own release history and
 | 🛡 Robustness | Journaled ext4 archive, boot-time self-check, service auto-restart, automatic LUN re-attach via `*/2` cron after eject, recovery from power loss. The repo also ships an optional `scripts/tsf-watch.sh`: a 10-second heartbeat with local `/opt/tesla-sentry/watch.log`. It **does not push the CmaFree low-watermark alert to Feishu by default** (0–1 MB is normal on RK3528); set `TSF_WATCH_ALERT_CMA=1` in the service environment to restore it. |
 
 ---
+
+## What's new in v3.2.166-v3.2.170 (2026-12-01)
+
+- Dropped the "archive area": the cache area is now the single landing zone
+- Drive performance mode moved into the web UI (Virtual Disk -> Car USB -> Drive Lock)
+- Web refresh lag fixed: event list cached 45s with a 30s background warmer (5.8s cold -> 0.02s warm); image stat memoized for 120s
+- Faster list covers: extract from ready 360p/240p derivatives first; non-front tiles skip slow extraction and are filled in the background
 
 ## What's new in v3.2.157-v3.2.165 (2026-12-01)
 

@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.166"
+APP_VERSION = "3.2.170"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -10498,6 +10498,28 @@ def safe_name(name):
 
 
 _EVENTS_CACHE = {"t": 0.0, "v": None}
+_IMG_STAT_MEMO = {}
+_IMG_STAT_MEMO_TTL = 120.0
+
+
+def _img_stat_memo(url):
+    """镜像文件 stat 的内存缓存: 列表每重建一次要对 1700+ 个片段逐个 stat,
+    exFAT 用户态查一次目录项约 3ms, 冷一轮就是 5~6 秒(现场实测 5.8s)。
+    120 秒内复用上次结果, 只有新片段第一次会真实 stat。"""
+    key = str(url)
+    now = time.time()
+    ent = _IMG_STAT_MEMO.get(key)
+    if ent and now - ent[0] < _IMG_STAT_MEMO_TTL:
+        return ent[1]
+    st = _img_stat(url)
+    _IMG_STAT_MEMO[key] = (now, st)
+    if len(_IMG_STAT_MEMO) > 8000:
+        for k, (t, _v) in list(_IMG_STAT_MEMO.items()):
+            if now - t > _IMG_STAT_MEMO_TTL:
+                _IMG_STAT_MEMO.pop(k, None)
+        if len(_IMG_STAT_MEMO) > 8000:
+            _IMG_STAT_MEMO.clear()
+    return st
 
 # ---------- 高德地图: 车机 event.json 只给城市名, 用坐标逆地理编码补出街道 ----------
 AMAP_KEY = os.environ.get("TSF_AMAP_KEY", "")
@@ -10639,9 +10661,9 @@ def amap_enrich(meta):
 
 
 def list_events(force=False):
-    """缓存事件列表; 10 秒缓存, 避免页面轮询时反复 stat 1296 个 mp4。"""
+    """缓存事件列表; 45 秒缓存 + 后台 30 秒保温, 页面刷新不再等 5.8 秒冷建。"""
     now = time.time()
-    if not force and _EVENTS_CACHE["v"] is not None and now - _EVENTS_CACHE["t"] < 10:
+    if not force and _EVENTS_CACHE["v"] is not None and now - _EVENTS_CACHE["t"] < 45:
         return _EVENTS_CACHE["v"]
     out = {}
     clips = _clips_index()
@@ -10654,7 +10676,7 @@ def list_events(force=False):
         if cat not in CATS or not fn.lower().endswith(".mp4"):
             continue
         iu = _img_url(cat, ev, fn)
-        st = _img_stat(iu) if iu else None
+        st = _img_stat_memo(iu) if iu else None
         agg.setdefault((cat, ev), []).append((fn, st[0] if st else 0))
     for cat in CATS:
         events = []
@@ -15181,16 +15203,30 @@ def _is_sentry_clip(fp):
     return "/SentryClips/" in str(fp or "").replace("\\", "/")
 
 
-def thumb_file(fp, ss_t=1.0, kind="list", force=False):
+def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
     """抽指定秒数那一帧并缓存在数据盘, 返回 jpg 路径; 抽不出来返回 None。
     列表缩略图 (/thumb) 和飞书推送封面共用; kind=list/trigger 用于统计和清理。
     哨兵(SentryClips)的缩略图不再被车机写入让路: 哨兵录制期间允许解一帧,
     保证飞书卡片和列表都有图; 仍然只解一帧、走缩略图缓存, 不碰车机 U 盘。
-    force=True 可强制放行其它来源(测试/补图用)。"""
+    force=True 可强制放行其它来源(测试/补图用); gen=False 只查缓存不现抽(列表非首图用)。
+    """
     out = thumb_cache_path(fp, ss_t)
     if not out:
         return None
-    src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
+    src = ""
+    if str(fp).startswith(IMG_URL):
+        # 优先用已转好的 360p/240p 派生(本地小文件抽帧 0.3~0.6s);
+        # 直接读 U 盘镜像原片抽一帧实测 19s, 列表一开就是几十张转圈。
+        for qv in ("360p", "240p", "480p"):
+            try:
+                vp = _variant_path(fp, qv)
+                if vp and _variant_ready(fp, qv):
+                    src = vp
+                    break
+            except Exception:
+                continue
+    if not src:
+        src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
     if not src:
         return None
     try:                               # 0 字节是上次 ffmpeg 失败留下的残骸, 视为无效缓存
@@ -15202,6 +15238,8 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False):
         _thumb_touch(out)
         _thumb_write_meta(out, fp, kind, ss_t)
         return out
+    if not gen:
+        return None
     if (car_writing_hard() and not force and not _is_sentry_clip(fp)
             and not str(fp).startswith(IMG_URL) and "/RecentClips/" in str(fp)):
         return None
@@ -20038,21 +20076,41 @@ def _archive_info_cached():
     return _ARCH_INFO_CACHE
 
 
+_THUMB_PICK_CACHE = {"t": 0.0, "rows": []}
+_THUMB_FAIL = {}
+
+
 def _thumb_pick():
-    """挑一个还没有缩略图的片段; 新文件优先。
-    新架构原片只在镜像里(缓存区不存原片), 旧版扫 ARCHIVE 目录永远扫空, 列表封面
-    后台预生成实际上一次都没跑过 —— 现在改成从镜像索引里挑。"""
-    rows = []
-    for rel in _clips_index():
-        if not rel.lower().endswith(".mp4"):
+    """挑一个还没有封面的片段; 新文件优先, 一次扫描覆盖全部索引。
+    旧版只看最新 240 条, 索引 1700+ 时老片段永远等不到补图, 用户一翻页就现抽帧。
+    列表每行只用事件首图(front), 其它机位按需现抽, 少做 5/6 的抽帧。"""
+    now = time.time()
+    if now - _THUMB_PICK_CACHE["t"] > 300 or not _THUMB_PICK_CACHE["rows"]:
+        rows = []
+        for rel in _clips_index():
+            if not rel.lower().endswith(".mp4"):
+                continue
+            st = _img_stat_memo(IMG_URL + rel)
+            if not st:
+                continue        # 镜像里已经滚掉的旧条目直接跳过
+            rows.append((st[1], rel))
+        rows.sort(key=lambda r: -r[0])
+        _THUMB_PICK_CACHE.update(t=now, rows=rows)
+    for _mt, rel in _THUMB_PICK_CACHE["rows"]:
+        if "-front.mp4" not in rel.lower():
             continue
-        st = _img_stat(IMG_URL + rel)
-        if not st:
-            continue        # 镜像里已经滚掉的旧条目直接跳过
-        rows.append((st[1], rel))
-    rows.sort(key=lambda r: -r[0])
-    for _mt, rel in rows[:240]:
+        if _mt and now - _mt < 120:
+            continue        # 刚写入/还在写的片段取帧必失败, 等落完再补
         fp = IMG_URL + rel
+        bad = _THUMB_FAIL.get(fp)
+        if bad and now - bad < 1800:
+            continue        # 抽不出来的坏片半小时内不再重试, 别把补图队列堵死
+        try:
+            fast_src = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
+        except Exception:
+            fast_src = False
+        if not fast_src and car_writing_hard():
+            continue        # 车机正在写 U 盘时只补小派生能出的图, 不去读原片抢带宽
         p = thumb_cache_path(fp, 1.0)
         if not p:
             continue
@@ -20063,6 +20121,17 @@ def _thumb_pick():
             pass
         return fp
     return None
+
+
+def events_warm_loop():
+    """后台保温事件列表: 页面刷新直接吃缓存, 不用等 5.8 秒冷建。"""
+    time.sleep(10)
+    while True:
+        try:
+            list_events(force=True)
+        except Exception as ex:
+            print("[EVENTS] 保温异常: %s" % str(ex)[:200], flush=True)
+        time.sleep(30)
 
 
 def thumb_prewarm_loop():
@@ -20077,16 +20146,19 @@ def thumb_prewarm_loop():
                 continue
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
-            if (playing or MEDIA_ACTIVE[0] > 0 or USER_TRANS[0] > 0
-                    or play_hold_active()):
-                time.sleep(5)   # 播放中/刚播放完暂停抽帧, 播放一停就尽快恢复
+            if playing or play_hold_active():
+                time.sleep(5)   # 真的有人在看才让位, 后台转码不算(旧版因此长期补不上图)
                 continue
             fp = _thumb_pick()
             if not fp:
                 time.sleep(300)
                 continue
-            thumb_file(fp, 1.0)
-            time.sleep(2)   # 抽帧很快, 2 秒一张, 626 个片段约 20 分钟铺满
+            out = thumb_file(fp, 1.0)
+            if not out:
+                _THUMB_FAIL[fp] = time.time()
+                time.sleep(3)
+                continue
+            time.sleep(1.0)
         except Exception as ex:
             print("[THUMB] 循环异常: %s" % str(ex)[:200], flush=True)
             time.sleep(60)
@@ -24535,7 +24607,17 @@ class Handler(BaseHTTPRequestHandler):
             ss_t = max(0.0, min(float(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("t", ["1"])[0]), 3600.0))
         except ValueError:
             ss_t = 1.0
-        out = thumb_file(fp, ss_t)
+        fast = "-front.mp4" in fn.lower()
+        if not fast:
+            # 非首图只有已经转好小派生时才现抽, 否则等后台补, 不让列表为一张图等 19 秒
+            for qv in ("360p", "240p"):
+                try:
+                    if _variant_ready(fp, qv):
+                        fast = True
+                        break
+                except Exception:
+                    continue
+        out = thumb_file(fp, ss_t, gen=fast)
         if not out:
             self._send(404, b"no thumb")
             return
@@ -25699,6 +25781,7 @@ if __name__ == "__main__":
     threading.Thread(target=prewarm_loop, daemon=True).start()   # 单 worker: 后台预热和播放抢 CPU 会更卡
     threading.Thread(target=hw_fill_loop, daemon=True).start()  # 空闲补档 480p/720p/1080p; 360p 优先
     threading.Thread(target=thumb_prewarm_loop, daemon=True).start()
+    threading.Thread(target=events_warm_loop, daemon=True).start()
     threading.Thread(target=thumb_migrate_legacy, daemon=True).start()  # 旧缩略图补 .src 侧车, 统计按源片算
     threading.Thread(target=archive_cleanup_loop, daemon=True).start()
     threading.Thread(target=lib_cleaner_loop, daemon=True).start()   # 作品库按保留天数定时清理
