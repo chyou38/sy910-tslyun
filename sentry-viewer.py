@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.104"
+APP_VERSION = "3.2.105"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2727,7 +2727,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <button class="lvqbtn" onclick="lvFull()" title="全屏播放">全屏</button>
     </div>
     <div class="lvstage" id="lvstage">
-      <video id="lv-video" controls playsinline muted></video>
+      <video id="lv-video" playsinline muted></video>
       <div class="lvcover"><img class="lvcoverbg" id="lvcoverbg" alt=""></div>
       <button class="lvbig" id="lv-big" onclick="lvBigPlay(event)" title="播放">▶</button>
     </div>
@@ -7123,9 +7123,26 @@ function lvBigPlay(ev) {
   if (!v) return;
   const b = document.getElementById('lv-big');
   if (b) b.style.display = 'none';
-  lvBufferThenPlay(v);
+  liveUserPaused = false;
+  if (v.readyState >= 3) { v.play().catch(() => {}); lvCoverSync(); }
+  else lvBufferThenPlay(v);
 }
 
+/* 点画面: 全屏走悬浮条显隐, 非全屏切换播放/暂停 */
+function lvTap(ev) {
+  const p = document.getElementById('livep');
+  if (p && p.classList.contains('lvfs')) { lvFsTap(ev); return; }
+  const v = document.getElementById('lv-video');
+  if (!v || v.style.display === 'none') return;
+  if (v.paused || v.ended) {
+    liveUserPaused = false;
+    if (v.readyState >= 3) v.play().catch(() => {}); else lvBufferThenPlay(v);
+  } else {
+    liveUserPaused = true;
+    v.pause();
+  }
+  lvCoverSync();
+}
 function liveCompositePlay(list, ev) {
   const vid = document.getElementById('lv-video');
   const stage = document.getElementById('lvstage');
@@ -7215,9 +7232,12 @@ function lvCoverSync() {
     st.classList.toggle('frame', !!(v.style.display !== 'none' && v.videoWidth > 0 && v.readyState >= 2));
     const big = document.getElementById('lv-big');
     if (big) {
-      /* 只在"还没出帧、原生控制条被模糊占位挡着"时出现 —— 一旦有帧就交给底部原生控制条,
-         否则中间大圆钮 + 原生播放条会同时出现两个播放键(用户实测截图)。 */
-      const vis = (v.style.display !== 'none' && v.readyState < 2);
+      /* 页面只留中间这一颗播放入口(用户要求去掉底部白色原生条):
+         未出帧 / 暂停 / 播完 都显示, 正在播则隐藏; 全屏态交给悬浮条, 大钮让位。 */
+      const p = document.getElementById('livep');
+      const fs = !!(p && p.classList.contains('lvfs'));
+      const vis = (!fs && v.style.display !== 'none'
+                   && (v.paused || v.ended || v.readyState < 2));
       big.style.display = vis ? 'flex' : 'none';
     }
   }
@@ -7277,7 +7297,7 @@ function lvFsChange() {
   const on = (el === p);
   p.classList.toggle('lvfs', on);
   const v = document.getElementById('lv-video');
-  if (v) { v.controls = !on; if (on) { v.style.width = ''; v.style.height = ''; } }
+  if (v) { v.controls = false; if (on) { v.style.width = ''; v.style.height = ''; } }
   if (on) {
     try { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); } catch (e) {}
     lvFsShowBar();
@@ -7300,7 +7320,7 @@ document.addEventListener('webkitfullscreenchange', lvFsChange);
 (function () {
   const v = document.getElementById('lv-video');
   if (v) {
-    v.addEventListener('click', lvFsTap);
+    v.addEventListener('click', lvTap);
     ['playing','waiting','pause','ended','emptied','canplay','canplaythrough'].forEach(en => v.addEventListener(en, lvCoverSync));
   }
   const lg = document.getElementById('lv-grid');
