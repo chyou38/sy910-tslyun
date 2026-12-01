@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.183"
+APP_VERSION = "3.2.184"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -3235,7 +3235,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     </div>
     <div class="hint" id="speed-result">—</div>
     <div class="hint" id="dbg-net">—</div>
-    <div class="hint" style="color:#8b96a3">8 秒无进度自动降档（原画→1080p→720p→480p→360p）；6 路高画质占满上行，省流量可选 360p。</div>
+    <div class="hint" style="color:#8b96a3">卡住只在右上角提示，不会自动降档；选什么播什么。6 路高画质占满上行，省流量可选 360p。</div>
   </div>
   <div id="tab-skin" style="display:none">
     <div class="stabsec sep">网页背景</div>
@@ -3640,7 +3640,7 @@ const Q_MODE_DEFAULT = {auto: (isLanNet ? 'orig' : '360p')};
 let curQ = localStorage.getItem(Q_STORE_KEY) || (qMode === 'auto' ? Q_MODE_DEFAULT.auto : qMode);
 /* 旧版本可能把已下线的 240p 存进浏览器, 这里兜底纠正回可用档位, 避免请求不存在的档 */
 if (!Q_LIST.some(x => x[0] === curQ)) { curQ = isLanNet ? 'orig' : '360p'; localStorage.setItem(Q_STORE_KEY, curQ); }
-/* 档位默认按用户选择走; 只有 8 秒无进度才自动降档, 不预先偷降 */
+/* 档位严格按用户选择走; 卡住只提示, 不自动降档 */
 let multiMode = false;
 /* 用户拍板: 不再硬限多路档位。有派生就用派生, 没有派生服务端回原画;
    六路原画能不能播由客户端解码能力和链路决定, 不再由前端一棍子压到 360p。 */
@@ -4364,6 +4364,11 @@ function ovNextLowerQ(q) {
   /* 只往下走: 360p 就是最后一档, 不再"升"到原画(4K 原片带宽更顶不住) */
   return i > 0 ? OV_Q_ORDER[i - 1] : '';
 }
+function ovSuggestQ(q) {
+  /* 只用于提示: 原画/1080p 直接建议 720p, 不让用户再踩一次 HEVC 不兼容 */
+  if (q === 'orig' || q === '1080p') return '720p';
+  return ovNextLowerQ(q);
+}
 function ovQFromWidth(w) {
   if (w >= 1200) return '1080p';
   if (w >= 800) return '720p';
@@ -4377,12 +4382,12 @@ function ovNoteActualQ(v) {
   if (!v || v._composite || !v.videoWidth || ovQ === 'orig' || !isFinite(v.duration) || v.duration <= PREV_SEC + 2) return;
   const actual = ovQFromWidth(v.videoWidth);
   if (!actual || ovQRank(actual) < 0 || ovQRank(actual) >= ovQRank(ovQ)) return;
+  if (v._qNoteDone) return;
+  v._qNoteDone = true;
   const from = ovQ;
-  ovQ = actual;
-  const btn = document.getElementById('ovq');
-  if (btn) { btn.textContent = ovQLabel(actual); btn.classList.toggle('hi', actual !== '360p'); }
-  ovBadge(ovQLabel(from) + ' 档不可用, 已用 ' + ovQLabel(actual), true);
-  try { toast(ovQLabel(from) + ' 档没有缓存, 已自动切到 ' + ovQLabel(actual)); } catch (e) {}
+  ovBadge(ovQLabel(from) + ' 实际只有 ' + ovQLabel(actual) + ', 可手动切换', true,
+    () => ovSetQuality(actual));
+  try { toast(ovQLabel(from) + ' 档没有缓存, 当前实际是 ' + ovQLabel(actual) + '; 需要的话请手动切换'); } catch (e) {}
 }
 function ovReloadCurrent() {
   const vs = ovVids();
@@ -4413,8 +4418,7 @@ function ovReloadCurrent() {
   });
   setTimeout(() => { clearTimeout(guard); ovSwapping = false; }, 9000);
 }
-/* 8 秒主路 currentTime 不动: 先逐级降档 1080→720→480→360; 360 仍卡就重载当前段。
-   手动锁定档位也会降, 因为这里只处理"已经播不动"的故障, 不是按网络猜档。 */
+/* 8 秒主路 currentTime 不动: 只提示可切的下一档, 绝不自动换档; 360 仍卡就重载当前段。 */
 function ovNoProgressRecover() {
   const curVs = ovVids();
   if (curVs[0] && curVs[0]._composite) {
@@ -4423,11 +4427,13 @@ function ovNoProgressRecover() {
     ovBuildGrid(ovEv, ovClipIx);
     return;
   }
-  const next = ovNextLowerQ(ovQ);
+  const next = ovSuggestQ(ovQ);
   if (next) {
-    ovBadge(ovQLabel(ovQ) + ' 8秒无进度, 自动降 ' + ovQLabel(next), true);
-    try { toast(ovQLabel(ovQ) + ' 8 秒没有播放进度, 已自动降到 ' + ovQLabel(next)); } catch (e) {}
-    ovSetQuality(next, { persist: false, auto: true });
+    /* 用户拍板: 选什么就播什么, 卡住只提示, 不主动换档。点提示可手动切。 */
+    ovBadge(ovQLabel(ovQ) + ' 卡住, 可切 ' + ovQLabel(next), true,
+      () => ovSetQuality(next));
+    try { toast(ovQLabel(ovQ) + ' 8 秒没有播放进度, 建议手动切到 ' + ovQLabel(next)); } catch (e) {}
+    ovResetNoProg();
     return;
   }
   ovNoProgReloads++;
@@ -4857,7 +4863,7 @@ function ovSetQuality(q, opts) {
       try { v.pause(); } catch (e) {}
       ovHoldFrame(v.parentElement); v._hasFrame = false;
       v.parentElement.classList.remove('playing', 'frame');
-      v._pendingAt = at; v._srcAt = Date.now(); v._retryN = 0;
+      v._pendingAt = at; v._srcAt = Date.now(); v._retryN = 0; v._qNoteDone = false;
       v.src = v._base + (v._base.indexOf('?') >= 0 ? '&' : '?') + 'q=' + q + '&preview=' + PREV_SEC;
       /* 明确 load(): 暂停态+换源时浏览器会延后取流, 六格里可能只有一路真的去拉。
          这里强制每一路立即开始, 不必等用户再点一次播放 */
@@ -5157,25 +5163,29 @@ function ovSyncOn() {
         } else if (!ovNoProgAt) {
           ovNoProgAt = now;
         }
-        if (ovNoProgAt && now - ovNoProgAt >= 12000 && now - ovLastDowngradeAt > 3000) {
+        if (ovNoProgAt && now - ovNoProgAt >= 12000 && now - ovLastDowngradeAt > 30000) {
           ovLastDowngradeAt = now; ovNoProgAt = now;
           ovNoProgressRecover();
         }
       } else {
         ovResetNoProg();
       }
-      /* 选了高档但一直没画面(1080p 还没转好/原画太大): 等 10 秒就按阶梯自动降档,
-         和"卡住没进度"是两件事: 这里连第一帧都没有 */
+      /* 选了高档但一直没画面(1080p 还没转好/原画太大): 14 秒只提示可切换的下一档,
+         绝不替用户换档; 和"卡住没进度"是两件事: 这里连第一帧都没有 */
       if (ovWantPlay && !ovSwapping && ovPendingSeek == null && !ovAutoLock && !main.videoWidth) {
         if (!ovNoFrameAt) ovNoFrameAt = now;
-        else if (now - ovNoFrameAt >= 14000 && now - ovLastDowngradeAt > 3000) {
-          const nq0 = ovNextLowerQ(ovQ);
+        else if (now - ovNoFrameAt >= 14000 && now - ovLastDowngradeAt > 30000) {
+          const nq0 = ovSuggestQ(ovQ);
           if (nq0 && ovQFail.indexOf(ovQ) < 0) {
             ovQFail.push(ovQ);
             ovLastDowngradeAt = now; ovNoFrameAt = 0;
-            ovBadge(ovQLabel(ovQ) + ' 迟迟没有画面, 自动降 ' + ovQLabel(nq0), true);
-            try { toast(ovQLabel(ovQ) + ' 没转好, 已自动切到 ' + ovQLabel(nq0)); } catch (e) {}
-            ovSetQuality(nq0, { persist: false, auto: true, keepFail: true });
+            /* 只提示可切换, 不替用户换档 */
+            ovBadge(ovQLabel(ovQ) + ' 迟迟没画面, 可切 ' + ovQLabel(nq0), true,
+              () => ovSetQuality(nq0, { persist: false, keepFail: true }));
+            if (!ovNoFrameHinted) {
+              ovNoFrameHinted = true;
+              try { toast(ovQLabel(ovQ) + ' 迟迟没有画面, 建议手动切到 ' + ovQLabel(nq0)); } catch (e) {}
+            }
           } else {
             /* 已经是最低档 360p 仍没画面: 别只重置计时干等, 给可点重试并提示 */
             ovBadge('360p 仍无画面, 点此重试', true, () => { ovNoFrameAt = 0; ovReloadCurrent(); });
@@ -5219,14 +5229,16 @@ function ovSyncOn() {
         if (!ovStallAt) ovStallAt = Date.now();
         else if (Date.now() - ovStallAt > 1200) {
           ovStallAt = 0;
-          if (main.error || main.networkState === 3) {   /* 源加载失败: 先按阶梯降档, 一路降到原画都失败才重挂 */
-            const nq = ovNextLowerQ(ovQ) || (ovQ === 'orig' ? '' : 'orig');
+          if (main.error || main.networkState === 3) {   /* 源加载失败: 只提示, 不替用户换档, 同档重挂 */
+            const nq = ovSuggestQ(ovQ);
             if (nq && ovQFail.indexOf(ovQ) < 0) {
               ovQFail.push(ovQ);
-              ovBadge(ovQLabel(ovQ) + ' 加载失败, 自动降 ' + ovQLabel(nq), true);
-              try { toast(ovQLabel(ovQ) + ' 播不出来, 已自动切到 ' + ovQLabel(nq)); } catch (e) {}
-              ovSetQuality(nq, { persist: false, auto: true, keepFail: true });
-              return;
+              ovBadge(ovQLabel(ovQ) + ' 加载失败, 可切 ' + ovQLabel(nq), true,
+                () => ovSetQuality(nq, { persist: false, keepFail: true }));
+              if (!ovNoFrameHinted) {
+                ovNoFrameHinted = true;
+                try { toast(ovQLabel(ovQ) + ' 播不出来, 建议手动切到 ' + ovQLabel(nq)); } catch (e) {}
+              }
             }
             const keep = main.currentTime || 0;          /* 记住进度, 重挂后落回原处, 不退回开头 */
             try {
@@ -5503,8 +5515,9 @@ function ovBind() {
       return;
     }
     if (ovQ === '1080p' && (v.src || '').indexOf('q=1080p') >= 0) {
-      ovBadge('1080p 不被支持, 已降到 720p', true);
-      ovSetQuality('720p');
+      /* 浏览器不支持 HEVC: 只提示, 用户自己决定切不切 */
+      ovBadge('1080p 不被当前浏览器支持, 可切 720p', true, () => ovSetQuality('720p', { persist: false }));
+      try { toast('1080p 是 HEVC, 当前浏览器解码不了; 建议手动切到 720p'); } catch (e) {}
     }
   }, true);
   g.addEventListener('waiting', function (e) { if (e.target === ovVids()[0]) ovBadge('缓冲中'); }, true);
@@ -8218,9 +8231,9 @@ function mainNoProgRecover(vs) {
   }
   const n = vs.length, next = mainNextQ(n);
   if (next) {
+    /* 用户拍板: 选什么就播什么, 卡住只提示, 不主动换档 */
     mainLastDowngradeAt = Date.now(); mainNoProgAt = Date.now();
-    try { toast(qName(effQ(n)) + ' 8 秒没有播放进度, 已自动降到 ' + qName(next)); } catch (e) {}
-    setQualityFallback(next, n);
+    try { toast(qName(effQ(n)) + ' 8 秒没有播放进度, 建议手动切到 ' + qName(next)); } catch (e) {}
     return;
   }
   mainNoProgReloads++;
@@ -8239,8 +8252,9 @@ function mainNoteActualQ(vs) {
   if (!target || target === 'orig') return;
   const actual = ovQFromWidth(v.videoWidth);
   if (!actual || ovQRank(actual) < 0 || ovQRank(actual) >= ovQRank(target)) return;
-  if (actual === curQ) return;
-  setQualityFallback(actual, n);
+  if (actual === curQ || v._qNoteDone) return;
+  v._qNoteDone = true;
+  try { toast(qName(target) + ' 档没有缓存, 当前实际是 ' + qName(actual) + '; 需要的话请手动切换'); } catch (e) {}
 }
 /* 单格自救: 四格同播时偶尔有一格的连接在 frp 隧道里卡死 (readyState 长期为 1/0,
    其余几格正常播放)。7 秒还拿不到数据就给这一格重发请求 —— 浏览器会换一条新连接,
@@ -8389,7 +8403,7 @@ function tick() {
     } else if (!mainNoProgAt) {
       mainNoProgAt = now;
     }
-    if (mainNoProgAt && now - mainNoProgAt >= 8000 && now - mainLastDowngradeAt > 3000) {
+    if (mainNoProgAt && now - mainNoProgAt >= 8000 && now - mainLastDowngradeAt > 30000) {
       mainLastDowngradeAt = now; mainNoProgAt = now;
       mainNoProgRecover(vs);
     }
