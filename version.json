@@ -2,6 +2,7 @@
   "version": "3.2.201",
   "date": "2026-12-02",
   "notes": [
+    "修复 /api/live/status 每次轮询全量遍历6万条 clips.json: 改用折叠事件名+60秒缓存，消除viewer 80% CPU与5.9秒状态延迟",
     "live/status 的 live_latest 缓存从8秒延长到60秒，避免每次轮询都遍历6万条clips索引拖高CPU",
     "缩略图改为直读原片: /thumb 与 /api/ovthumb 在没有360p派生时直接物化原片抽一帧(单帧硬解, THUMB_SEM限流)，不再404；派生优先保留",
     "缩略图恢复：完整360p/480p缺失时回退30秒 preview 派生，仍不读原画；总览封面同路径",
@@ -22,7 +23,7 @@
     "测试：93 项单测全过；Go 工具交叉编译 arm64"
   ],
   "sha256": {
-    "sentry-viewer.py": "20dbc93818b9968cab04902186e0ddb286243f505821eccc4a288eb5357d5a94",
+    "sentry-viewer.py": "68ce931e1bc0bada39b7eb4b071b8154a002d5181340af57b9c367728ab07206",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -45,5 +46,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "QwUIU/xN/V0vR7KtJSsLY8roIv3vbXRt490BnK4UOcyVcieod8HZEtYqhSGijmulxcbICqiTbCiKnERVR9emBg=="
+  "sig": "z9uvuxESlOsKVogD7Hs88g6pf+1tdujpnw5FB1tAhAQixR8gk44MprliDwXnLQvX97VQXdGXTOd0gbnsS853DQ=="
 }
