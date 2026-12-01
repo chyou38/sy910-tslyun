@@ -79,7 +79,8 @@ def drive_perf():
     return os.environ.get("TSF_DRIVE_PERF", "0") == "1"
 
 # 路径/端口优先取环境变量 (缺失时已由 _load_conf 从 conf 补齐), 便于改缓存区、端口等
-ARCHIVE = os.environ.get("TSF_ARCHIVE", "/archive")
+# 2026-12-01: 取消独立「归档区」概念, 缓存区直接落在 TSF_CACHE 根目录(不再有 archive 子目录)
+ARCHIVE = os.environ.get("TSF_CACHE", os.path.join(RUNTIME_DIR, "cache"))
 SKIN_DIR = os.path.join(ARCHIVE, ".skins")
 AUDIO_Q = os.path.join(ARCHIVE, "boombox-queue")
 AUDIO_DONE = os.path.join(ARCHIVE, "boombox-done")
@@ -222,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.165"
+APP_VERSION = "3.2.166"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -10655,22 +10656,6 @@ def list_events(force=False):
         iu = _img_url(cat, ev, fn)
         st = _img_stat(iu) if iu else None
         agg.setdefault((cat, ev), []).append((fn, st[0] if st else 0))
-    for cat in CATS:
-        base = os.path.join(ARCHIVE, cat)
-        for ev in _safe_listdir(base):
-            d = os.path.join(base, ev)
-            if not os.path.isdir(d):
-                continue
-            for fn in _safe_listdir(d):
-                if not fn.lower().endswith(".mp4"):
-                    continue
-                items = agg.setdefault((cat, ev), [])
-                if any(x[0] == fn for x in items):
-                    continue
-                try:
-                    items.append((fn, os.path.getsize(os.path.join(d, fn))))
-                except OSError:
-                    items.append((fn, 0))
     for cat in CATS:
         events = []
         for (c, ev) in sorted([k for k in agg if k[0] == cat], key=lambda k: k[1], reverse=True):

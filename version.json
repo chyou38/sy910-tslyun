@@ -1,15 +1,15 @@
 {
-  "version": "3.2.165",
+  "version": "3.2.166",
   "date": "2026-12-01",
   "notes": [
-    "行车性能模式搬进网页「个性化→虚拟磁盘→车机U盘→行车锁」，新增「行车性能模式」复选框",
-    "settings.json 新增 drive_perf；开关即时生效，无需改 conf、无需重启",
-    "转码并发闸改动态：性能模式 3 槽 / 普通 2 槽，运行期切换",
-    "行车锁文案明确：只限制连接/挂载，在线读取、回放、预览始终可用"
+    "取消独立「归档区」，缓存区统一落在 TSF_CACHE 根目录（不再有 archive 子目录）",
+    "精简事件索引：删除从旧归档目录回扫合并片段的逻辑，只认镜像来源",
+    "皮肤、锁车音队列、文件上传目录随迁移到缓存区根目录",
+    "tesla-live 索引目录改为 cache/index，跟随新缓存区路径"
   ],
   "sha256": {
-    "sentry-viewer.py": "5f11e9da5222223037758c395253d2d56e781e4617fc7ddfeb671cc4950272f7",
-    "tesla-live-sync.py": "0903fedecd1b02a6cff54dd7f7cb6b4f66bebdc3090f798a7494e759f8e72c2f",
+    "sentry-viewer.py": "8c9e1740862803ac29836e34b0d5f3c577e949bc974d985fce41eb797a6c8034",
+    "tesla-live-sync.py": "a4a6aabeac55ed098d9502355f0e7a6d688c8167edaf45b52fba1b81e845263f",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "7778f1ee0d07f531f674564b58b8b502fe6660c79dd38983e4829302e731b05c",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "OOua0vzGaPXGuQGSBXChvykQIU6CCrBixQx9t9URRXPdNQAuII7bskg0paVcaWErlFLWNJTudJ0yilGTZbG3Dg=="
+  "sig": "u2hp/k0AlTfg/OvHTfQu4GTYn0czK30sge5PITzsgGP9SrhpMUZc6XeLBd/tEH6YndnPp+cxIIuhJMsg21kdBg=="
 }

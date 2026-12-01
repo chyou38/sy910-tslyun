@@ -53,7 +53,8 @@ def _load_conf(path="/etc/tesla-sentry.conf"):
 _load_conf()
 
 IMG = os.environ.get("TSF_IMG", "/root/teslacam.img")
-ARCHIVE = os.environ.get("TSF_ARCHIVE", "/archive")
+# 2026-12-01: 取消独立归档区, 缓存区 = TSF_CACHE 根目录
+ARCHIVE = os.environ.get("TSF_CACHE", "/archive")
 MNT = os.environ.get("TSF_MNT", "/tmp/teslamnt")
 LOG = os.environ.get("TSF_LIVE_LOG", "/root/tesla-live.log")
 STATE = os.environ.get("TSF_LIVE_STATE", "/root/.tesla-live-state.json")
@@ -76,7 +77,7 @@ ARCHIVE_NOW_FLAG = os.path.join(TSF_DIR, "archive-now.flag")
 # 最近一轮目录探测结果: 哪个分类在写 (供页面区分"行车中"与"哨兵写入")
 WRITE_CAT_FILE = os.path.join(TSF_DIR, "write-cat.json")
 # 缓存区索引: 缓存区不存原片, 只登记「镜像里已写完的片段」清单, 网页侧据此生成派生
-CACHE_ROOT = os.path.dirname(ARCHIVE)
+CACHE_ROOT = ARCHIVE
 INDEX_DIR = os.path.join(CACHE_ROOT, "index")
 CLIPS_IDX = os.path.join(INDEX_DIR, "clips.json")
 # 网页点「连接车机U盘」前写入本文件, 要求 SEI 探针立即复检一次 (不等 60 秒周期)
