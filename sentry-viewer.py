@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.204"
+APP_VERSION = "3.2.205"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1151,6 +1151,11 @@ def load_settings():
                 d["preview_sec"] = max(5, min(int(j.get("preview_sec") or 30), 120))
             except (TypeError, ValueError):
                 d["preview_sec"] = 30
+            # 预解码档位: 之前根本没从 settings.json 读回，网页取消勾选保存后
+            # 仍会被默认 ["360p"] 盖掉，后台整片预热永远在跑 —— 这是风扇/CPU 长期高的根因。
+            if isinstance(j.get("prewarm_qs"), list):
+                d["prewarm_qs"] = [q for q in ("360p", "480p", "720p", "1080p")
+                                   if q in j.get("prewarm_qs")]
             # 缓存同步间隔: 之前没读回, 填 1 分钟保存后又被默认 10 盖掉
             try:
                 d["archive_interval_min"] = max(1, min(int(j.get("archive_interval_min") or 10), 1440))
