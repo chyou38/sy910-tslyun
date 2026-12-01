@@ -1,7 +1,8 @@
 {
-  "version": "3.2.202",
+  "version": "3.2.203",
   "date": "2026-12-02",
   "notes": [
+    "首次点播改为5秒360p快档，避免4K原片物化+10秒档超过等待后退回77MB原画导致卡死",
     "修复 RecentClips 最新未写完片段: 列表/状态/原画均跳过无 moov 的死片段; 播放期间缩略图改用占位图，不抢IO",
     "修复 /api/live/status 每次轮询全量遍历6万条 clips.json: 改用折叠事件名+60秒缓存，消除viewer 80% CPU与5.9秒状态延迟",
     "live/status 的 live_latest 缓存从8秒延长到60秒，避免每次轮询都遍历6万条clips索引拖高CPU",
@@ -24,7 +25,7 @@
     "测试：93 项单测全过；Go 工具交叉编译 arm64"
   ],
   "sha256": {
-    "sentry-viewer.py": "0fa7ced156d07060f0b64510240038994428fa2f6a543342d2b75c9af9e7b0da",
+    "sentry-viewer.py": "15fc338ccac8244c944d4c632ec2465aee188b5d8f8bb0bd0c77375bf9a2c1d1",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -47,5 +48,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "rHrRZsN5NATzVrVFMEZG8fem+c1pVzu5Td9evTMz1ZP1BZdoueu994JR0J1GT2R6iUwk+Ny4xiTBOC6CuiG4AQ=="
+  "sig": "0lpEeUQvje+FMSHNlWviOhVKJdI534g+nvEWIsD4hm9KExEIGAZmUPQwWBuZGH5Mul0zEB9Ut2ggM/geL0g+DQ=="
 }
