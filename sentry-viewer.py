@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.185"
+APP_VERSION = "3.2.186"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -19418,6 +19418,7 @@ def order_files(names):
 # ---------- 缓存视频 10 秒预缓冲 (系统盘, 空闲才跑) ----------
 # 不再在列表页/后台预转完整视频。只为每个缓存摄像头生成前 10 秒 360P 小缓存,
 # 远程点开可先起播; 有人播放、有完整转码、有用户等待时立即让位。
+# 2026-12-01: 预缓冲改为整片解码, 不再只转 15/30 秒。
 PREWARM = {"on": os.environ.get("TSF_PREWARM", "1") != "0", "done": 0, "done_full": 0, "p30_run": 0,
            "last": "", "skip": {}, "busy": False}
 PREWARM_Q = "360p"
@@ -19537,9 +19538,8 @@ def _preview_pick(qs=None, skip=None, phase="p30"):
     (旧版跨分类比 mtime, 行车记录每分钟出新片永远最新, 哨兵/手动保存永远排不上)
 
     phase 决定这一轮补哪一层产物:
-      p30  - 只补前 preview_sec 秒的快速预览档(.360p.p30), 让卡片/点开秒出画面;
-      full - 补全长低码率档(.360p), 供完整播放/合成/导出直接命中, 省掉物化原片。
-    先铺满 p30 再补 full, 新片段永远先能看, 旧片段慢慢补完整。"""
+      full - 补全长档(.360p), 不再按秒截断: 源片多少秒就解码多少秒。
+    用户 2026-12-01 拍板: 预缓冲全部改成整片解码, 不再先铺 15/30 秒预览。"""
     qs = prewarm_qs() if qs is None else qs
     if not qs:
         return None
@@ -19569,9 +19569,6 @@ def _preview_pick(qs=None, skip=None, phase="p30"):
             if now - mt < 120 and fp not in LIVE_HOT:
                 continue   # 刚写完的先等落定
             if _variant_ready(fp, qv, want_sec):
-                continue
-            if phase == "full" and not _variant_ready(fp, qv, preview_seconds()):
-                # 补全长之前必须先有 p30: 保证"先看得到、再补完整", 不会新片全等全长转码
                 continue
             rank = 0 if fp in LIVE_HOT else CAT_PRIO.get(cat, 3)
             if best is None or (rank, -mt) < (best[0], -best[1]):
@@ -19610,23 +19607,13 @@ def prewarm_loop():
                 time.sleep(15)
                 continue
             with _PREWARM_PICK_LOCK:
-                # 分工: 优先通道只保 360p; 480p/720p/1080p 由空闲补档通道负责
-                # 两阶段但按 2:1 交替: 每做两个 30 秒预览就插一个全长档,
-                # 纯先铺预览会让"全长派生"永远排在几百个片段之后, 合成/导出一直命中不了
-                # 实测盒子 4K 硬解只有 ~2.8x: 每片 60s 全集要 21s, 6 片/分根本追不上。
-                # 改成先给每条新片 15 秒预览(5s/条), 4 条预览插 1 条全长:
-                # 4*5+21=41s < 60s, 才可能不欠账。
+                # 用户拍板: 预缓冲不再按秒截断, 每条视频都整片解码完。
+                # 代价是 6 片/分 × 单片 ~21s 的硬解产能追不上 60s 出片速度,
+                # 积压会一直存在; 有人播放时仍然全部让路, 不抢正在看的带宽/CPU。
                 job = None
-                phase = "p15"
+                phase = "full"
                 if "360p" in prewarm_qs():
-                    if int(PREWARM.get("p15_run") or 0) < 4:
-                        job = _preview_pick(["360p"], phase="p15")
-                    if not job:
-                        phase = "full"
-                        job = _preview_pick(["360p"], phase="full")
-                    if not job:
-                        phase = "p15"
-                        job = _preview_pick(["360p"], phase="p15")
+                    job = _preview_pick(["360p"], phase="full")
                 if job:
                     PREWARM_PENDING.add(job[1])
                     PREWARM["busy"] = True
@@ -19662,20 +19649,15 @@ def prewarm_loop():
                     time.sleep(0.5)
 
             threading.Thread(target=_watch_play, daemon=True).start()
-            want_sec = 0 if phase == "full" else 15
+            want_sec = 0
             try:
-                get_variant(fp, qv, slot=False, seconds=want_sec, cancel=job_cancel)
+                get_variant(fp, qv, slot=False, seconds=0, cancel=job_cancel)
                 if job_cancel.is_set():
                     time.sleep(5)
-                elif _variant_ready(fp, qv, want_sec):
+                elif _variant_ready(fp, qv, 0):
                     PREWARM["done"] += 1
-                    if phase == "full":
-                        PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
-                        PREWARM["p15_run"] = 0
-                    else:
-                        PREWARM["p15_run"] = int(PREWARM.get("p15_run") or 0) + 1
-                    PREWARM["last"] = "%s/%s · %s · %s" % (
-                        cat, name, qv, "全长" if phase == "full" else "%ds" % want_sec)
+                    PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
+                    PREWARM["last"] = "%s/%s · %s · 全长" % (cat, name, qv)
                     PREWARM["skip"].pop((fp, qv, phase), None)
                 else:
                     # 片段还在车机落盘中(物化被退避)不算失败, 别让 skip 把人踢出队列一辈子
@@ -19732,7 +19714,7 @@ def hw_fill_loop():
                 for _ in range(len(fill_qs)):
                     qv_pick = fill_qs[HW_FILL["qidx"] % len(fill_qs)]
                     HW_FILL["qidx"] = (HW_FILL["qidx"] + 1) % len(fill_qs)
-                    job = _preview_pick([qv_pick], HW_FILL["skip"])
+                    job = _preview_pick([qv_pick], HW_FILL["skip"], phase="full")
                     if job:
                         PREWARM_PENDING.add(job[1])
                         break
@@ -19767,12 +19749,12 @@ def hw_fill_loop():
             try:
                 # 预缓冲统一走 ffmpeg-rockchip 硬转 (get_variant → tsf-vpu-transcode.sh)
                 if not job_cancel.is_set():
-                    get_variant(fp, qv, slot=False, seconds=preview_seconds(), cancel=job_cancel)
+                    get_variant(fp, qv, slot=False, seconds=0, cancel=job_cancel)
                 if job_cancel.is_set():
                     time.sleep(5)
-                elif _variant_ready(fp, qv, preview_seconds()):
+                elif _variant_ready(fp, qv, 0):
                     HW_FILL["done"] += 1
-                    HW_FILL["last"] = "%s/%s · %s · %ds · %s" % (cat, name, qv, preview_seconds(), "硬转")
+                    HW_FILL["last"] = "%s/%s · %s · 全长 · %s" % (cat, name, qv, "硬转")
                     HW_FILL["skip"].pop((fp, qv), None)
                 else:
                     HW_FILL["skip"][(fp, qv)] = HW_FILL["skip"].get((fp, qv), 0) + 1
