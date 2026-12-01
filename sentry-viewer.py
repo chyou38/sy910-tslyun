@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.120"
+APP_VERSION = "3.2.122"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -13278,6 +13278,13 @@ def _usb_guard_recover(reason, otg, want_replug=False, want_media=False, allow_f
             want_media = False
         if want_media:
             mok, mdetail = _usb_guard_media_cycle()
+            if (not mok) and ("busy" in (mdetail or "").lower()):
+                # LUN 被车机占用(EBUSY)时弹不出介质: 直接降级为 UDC 完整重枚举。
+                # 实测车机「半挂」也只有重枚举能救回来。
+                _usb_guard_log("media cycle busy -> fallback UDC replug")
+                rok, rdetail = _usb_guard_replug()
+                mok = bool(mok or rok)
+                mdetail = "EBUSY 降级 UDC 重枚举: " + rdetail
             ok = bool(ok and mok)
             detail = (detail + "; " if detail else "") + mdetail
         if want_replug:
@@ -13381,8 +13388,16 @@ def _usb_guard_tick():
         cw = float(_CAR_WRITE.get("changed") or 0.0)
         if cw < now - 600:
             cw = 0.0                 # 十分钟以上没写过, 不算「近期写入」, 不能拿旧 mtime 当起点
+        try:
+            at = os.stat(IMG).st_atime
+        except OSError:
+            at = 0.0
+        # 车机真挂上盘一定会先「读」: 挂载时读 FAT / 目录, atime 会动。
+        # 本次连上后既没读也没写 -> 盘根本没挂上, 20 秒就动手; 碰过盘只是停车不录 -> 放宽到 5 分钟。
+        touched = (ca > 0) and (max(at, cw) >= ca - 1.0)
+        need_gap = 300.0 if touched else 20.0
         start = max(ca, cw)          # 起点取「本次连上」与「最近一次真实写入」中较晚的
-        if ca > 0 and (not car_writing()) and (now - start) >= 120 and (now - sa) >= 180 and cn < 3:
+        if ca > 0 and (not car_writing()) and (now - start) >= need_gap and (now - sa) >= 60 and cn < 3:
             with USB_GUARD_LOCK:
                 USB_GUARD["silent_n"] = cn + 1
                 USB_GUARD["silent_at"] = now
