@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.111"
+APP_VERSION = "3.2.112"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -1629,7 +1629,10 @@ body.ovmode .ovplay { display:block; position:-webkit-sticky; position:sticky; t
 .ovb.ok { color:#6fd3a5; border-color:rgba(76,195,138,.35); background:rgba(76,195,138,.1); }
 /* 总览顶部那行「服务端合成 · 1 条流」本身就是按钮: 点一下在合成/原生之间互切
    -webkit-tap-highlight-color 透明, 否则 iOS 点一下会闪一块白 */
-.ovb.mode { cursor:pointer; font-weight:700; -webkit-tap-highlight-color:transparent; touch-action:manipulation; }
+.ovb.mode { cursor:pointer; font-weight:700; -webkit-tap-highlight-color:transparent; touch-action:manipulation;
+  font-family:inherit; -webkit-appearance:none; user-select:none; }
+.ovb.mode::after { content:' ⇄'; opacity:.75; }
+.ovb.mode:active { opacity:.65; }
 .ovb.nat { color:#ffd7a8; border-color:rgba(214,160,90,.4); background:rgba(214,160,90,.12); }
 .ovqtop { flex:0 0 auto; font-size:10.5px; line-height:1; padding:3px 8px; border-radius:8px; cursor:pointer;
   color:#7ee0a8; background:#123a24; border:1px solid #2e6b45; font-variant-numeric:tabular-nums; }
@@ -2586,7 +2589,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <button class="ovback" id="ovback" onclick="closeOvFull()">‹ 返回</button>
     <span class="ovk" id="ovcat">哨兵总览</span>
     <span class="ovt" id="ovt">最新记录</span>
-    <span class="ovb" id="ovb" onclick="ovToggleMode(event)"></span>
+    <span class="ovb" id="ovb"></span>
     <button class="ovqtop" id="ovq" onclick="ovCycleQ()" title="切换播放画质">360p</button>
   </div>
   <div class="ovstage" id="ovstage">
@@ -4290,18 +4293,29 @@ function ovModeSync() {
   b.textContent = comp ? '服务端合成 · 1 条流' : (n >= 5 ? '六路原生 · ' + n + ' 条流' : n + ' 路原生');
   b.title = comp ? '点一下改成每路原生' : '点一下改回服务端合成';
   ovBadgeAct = null;
-  b.onclick = ovToggleMode;
   b.style.cursor = 'pointer';
 }
 function ovToggleMode(e) {
   if (e) { try { e.stopPropagation(); e.preventDefault(); } catch (err) {} }
   const vs = ovVids();
   const comp = !!(vs[0] && vs[0]._composite);
-  ovModeOv = comp ? 'native' : 'comp';
+  const n = vs[0] ? ((+vs[0]._nativeN) || vs.length) : 6;
+  const toComp = !comp;
+  ovModeOv = toComp ? 'comp' : 'native';
   compositeFallback = false;      /* 手动切合成时不要再被上一次失败卡住 */
   compositeGen++;
-  if (ovEv) ovBuildGrid(ovEv, ovClipIx || 0);
-  try { toast(comp ? '已切成六路原生: 每路各拉一条' : '已切成服务端合成: 盒子一条流'); } catch (err) {}
+  /* 先把按钮本身翻过去再重建播放器: 重建慢/失败时也能立刻看到点了有反应 */
+  const b = document.getElementById('ovb');
+  if (b) {
+    b.classList.add('mode');
+    b.classList.toggle('ok', toComp);
+    b.classList.toggle('nat', !toComp);
+    b.textContent = toComp ? '服务端合成 · 1 条流'
+      : (n >= 5 ? '六路原生 · ' + n + ' 条流' : n + ' 路原生');
+    b.title = toComp ? '点一下改成每路原生' : '点一下改回服务端合成';
+  }
+  if (ovEv) { try { ovBuildGrid(ovEv, ovClipIx || 0); } catch (err) {} }
+  try { toast(toComp ? '已切成服务端合成: 盒子一条流' : '已切成六路原生: 每路各拉一条'); } catch (err) {}
 }
 function ovBadge(txt, ok, act) {
   const b = document.getElementById('ovb');
@@ -4315,7 +4329,6 @@ function ovBadge(txt, ok, act) {
   ovBadgeT = setTimeout(() => { try { ovModeSync(); } catch (e) {} }, 6000);
   /* 卡死时把提示做成可点的“重试”: 用户不用退出去重进, 点一下右上角就行 */
   ovBadgeAct = act || null;
-  b.onclick = act ? (e) => { try { e.stopPropagation(); } catch (err) {} try { act(); } catch (err) {} } : null;
   b.style.cursor = act ? 'pointer' : '';
   b.title = act ? '点此重试' : '';
 }
@@ -5408,6 +5421,16 @@ function ovFsTap() {
   else { pl.classList.add('bar-hide'); if (ovFsHideTimer) { clearTimeout(ovFsHideTimer); ovFsHideTimer = null; } }
 }
 (function () {
+  /* 顶部那行「服务端合成 · 1 条流」: 用捕获阶段统一接管点击。
+     之前挂在元素 onclick 上, 会被降档/重试等提示反复覆盖掉, 结果就是点了没反应 */
+  document.addEventListener('click', function (e) {
+    const b = e.target && e.target.closest && e.target.closest('#ovb');
+    if (!b) return;
+    if (b.style.display === 'none') return;
+    try { e.stopPropagation(); e.preventDefault(); } catch (err) {}
+    if (ovBadgeAct) { const act = ovBadgeAct; try { act(); } catch (err) {} return; }
+    ovToggleMode(e);
+  }, true);
   const st = document.getElementById('ovstage'), bar = document.querySelector('.ovbar'), pl = document.getElementById('ovplay');
   if (st) st.addEventListener('click', ovFsTap);
   if (bar) { bar.addEventListener('pointerdown', ovFsShowBar); bar.addEventListener('input', ovFsShowBar); }
