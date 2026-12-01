@@ -234,7 +234,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.196"
+APP_VERSION = "3.2.197"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -15176,7 +15176,7 @@ class _CarTranGate:
             self.active = max(0, self.active - 1)
             self.cond.notify_all()
 
-CAR_TRAN_SEM = _CarTranGate(2, 3)   # 车机写入期间转码并发上限, 普通 2(给 OTG 留一核), 性能 3
+CAR_TRAN_SEM = _CarTranGate(2, 4)   # 车机写入期间转码并发上限; 普通 2(给 OTG 留核), 性能模式全开 4
 
 
 def car_writing():
@@ -15404,6 +15404,9 @@ _RAMP_LOCK = threading.Lock()
 
 
 def _ramp_limit():
+    # 性能模式全开: 不再做 1/2 路启动爬坡, 直接按并发槽跑。
+    if drive_perf():
+        return 99
     el = time.time() - _BOOT_TS
     return 1 if el < 60 else (2 if el < 120 else 99)
 
@@ -15790,10 +15793,10 @@ VPU_TRANSCODE = os.environ.get("TSF_VPU_TRANSCODE", os.path.join(RUNTIME_DIR, "t
 #   78%/400%(约 0.8 核/路里的大部分是 demux/mux), 所以"四核"并不等于"只能四路",
 #   也不意味着堆到十几路更快。6 槽 = 最好时延 + 已饱和吞吐, 故空闲仍定 6。
 #   48 个作业全程 mpp_buffer NULL / lockup / rkvenc 报错均为 0 (CMA 128M 时约 2~6 条/分钟)。
-# 4 核 RK3528 上 6 路并发转码会把 load 冲到 10+，播放和 SSH 都卡；
-# 默认按“核数-1”封顶（4 核=3 路，8 核=4 路），前台点播排队而不是一起抢 CPU。
-# 仍可用 TSF_TR_CODES 覆盖，排查/性能模式时再放开。
-_TR_CONC_DEFAULT = str(max(2, min(4, (os.cpu_count() or 4) - 1)))
+# 普通模式按“核数-1”封顶（4 核=3 路），给 OTG/播放留一核；
+# 行车性能模式下按用户要求全开 4 路。仍可用 TSF_TR_CODES 覆盖。
+_CPU_N = os.cpu_count() or 4
+_TR_CONC_DEFAULT = str(max(2, min(4, _CPU_N if drive_perf() else _CPU_N - 1)))
 Q_SEM = threading.BoundedSemaphore(int(os.environ.get("TSF_TR_CODES", _TR_CONC_DEFAULT)))
 USER_TRANS = [0]      # 正在排队/占用转码槽的用户请求数; 后台预热看到 >0 就让位
 RES_MAX = 4 * 1024 * 1024 * 1024  # 清晰度缓存上限 4GB(外接盘 445G 可用, 1080p 档体积翻倍)
@@ -20729,44 +20732,65 @@ def _stitch_worker(job_id, paths, out_path, total):
                 job["err"] = str(e)[:300]
 
 
+_OVTHUMB_LOCK = threading.Lock()
+
 def ov_thumb(cat, name):
-    """总览卡片封面: 6 路各抽一帧拼成 3x2 一张图 (缓存 thumbs/ov_<cat>_<name>.jpg)"""
+    """总览卡片封面: 6 路 360p/240p/480p 派生各抽一帧拼成 3x2 一张图。
+
+    只读派生档, 绝不在列表请求里物化/解码镜像原片; 同一时间只允许一个拼图任务,
+    拿不到锁直接返回 None, 让前端回落单路 /thumb 占位, 不把请求堆在 IO 上。
+    """
     srcs = _event_src_files(cat, name)
     files = order_files(latest_group(sorted(srcs)))[:6]
     if len(files) < 2:
         return None
-    try:
-        os.makedirs(THUMB_DIR, exist_ok=True)
-    except OSError:
-        return None
     out = os.path.join(THUMB_DIR, "ov_%s_%s.jpg" % (safe_name(cat), safe_name(name)))
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
-    n = len(files)
-    cols = 3 if n >= 5 else 2
-    W, H = 320, 240
-    cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y"]
-    for f in files:
-        src = srcs[f]
-        if str(src).startswith(IMG_URL):
-            src = _materialize(src) or ""
-            if not src:
-                return None
-        cmd += ["-ss", "2", "-i", src]
-    fc = []
-    for i in range(n):
-        fc.append("[%d:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[v%d]"
-                  % (i, W, H, W, H, i))
-    layout = "|".join("%d_%d" % ((i % cols) * W, (i // cols) * H) for i in range(n))
-    fc.append("".join("[v%d]" % i for i in range(n)) +
-              "xstack=inputs=%d:layout=%s:fill=black[vout]" % (n, layout))
-    cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-frames:v", "1",
-            "-q:v", "4", out]
-    try:
-        subprocess.run(car_cpu_prefix() + cmd, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
+    if not _OVTHUMB_LOCK.acquire(blocking=False):
         return None
-    return out if os.path.isfile(out) and os.path.getsize(out) > 0 else None
+    try:
+        if os.path.isfile(out) and os.path.getsize(out) > 0:
+            return out
+        picked = []
+        for f in files:
+            src = srcs[f]
+            use = ""
+            for qv in ("360p", "240p", "480p"):
+                vp = _variant_path(src, qv)
+                if vp and _variant_ready(src, qv):
+                    use = vp
+                    break
+            if use:
+                picked.append(use)
+        if len(picked) < 2:
+            return None
+        n = len(picked)
+        cols = 3 if n >= 5 else 2
+        W, H = 320, 240
+        try:
+            os.makedirs(THUMB_DIR, exist_ok=True)
+        except OSError:
+            return None
+        cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y"]
+        for src in picked:
+            cmd += ["-ss", "2", "-i", src]
+        fc = []
+        for i in range(n):
+            fc.append("[%d:v]scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,setsar=1[v%d]"
+                      % (i, W, H, W, H, i))
+        layout = "|".join("%d_%d" % ((i % cols) * W, (i // cols) * H) for i in range(n))
+        fc.append("".join("[v%d]" % i for i in range(n)) +
+                  "xstack=inputs=%d:layout=%s:fill=black[vout]" % (n, layout))
+        cmd += ["-filter_complex", ";".join(fc), "-map", "[vout]", "-frames:v", "1",
+                "-q:v", "4", out]
+        try:
+            subprocess.run(car_cpu_prefix() + cmd, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            return None
+        return out if os.path.isfile(out) and os.path.getsize(out) > 0 else None
+    finally:
+        _OVTHUMB_LOCK.release()
 
 
 def _job_component(s):

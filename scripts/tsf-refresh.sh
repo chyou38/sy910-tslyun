@@ -43,7 +43,9 @@ while :; do
         M=$(stat -c %Y /mnt/tesla/TeslaCam/RecentClips 2>/dev/null)
     fi
     PW=$W; PM=$M
-    sync
+    # 只同步车机盘挂载点; 不能执行全局 sync: 缓存区几十 GB 的转码/缩略图脏页会被一起刷,
+    # 大批量缩略图或转码时 sync 会卡在 D 状态几分钟, 播放读取也被拖死。
+    sync -f /mnt/tesla 2>/dev/null || true
     echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] 已同步 车机盘缓存刷新" >> "$LOG"
     # 日志别无限长

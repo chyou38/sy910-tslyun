@@ -1,7 +1,10 @@
 {
-  "version": "3.2.196",
+  "version": "3.2.197",
   "date": "2026-12-02",
   "notes": [
+    "性能模式全开：CPUAffinity 0-3、TSF_TR_CODES=4、车机写入转码 4 槽；性能模式启动不再做 1/2 路爬坡",
+    "总览封面只读 360p/240p/480p 派生，单并发拼图，不再为每张卡片解码 6 路原画；修复列表缩略图把 IO/VPU 拖死",
+    "tsf-refresh 只 sync 车机盘挂载点，避免每 15 秒全局 sync 刷缓存区脏页导致 D 状态卡死、播放无响应",
     "审计全量修复：img:// 事件读路径统一（封面/推送/导出/合成/遥测/下载全部回源镜像，RecentClips 平铺兼容）",
     "车机写入优先：后台转码/预缓冲统一过闸，用户点播仍限速让路；存储切换/初始化持 U 盘锁并停服务，失败自动恢复 viewer",
     "电源键短按新增推最新事件（独立进程，不抢 80 端口）；OTA 清单补齐 imgsrc.py 与 storage-init/use.sh",
@@ -12,7 +15,7 @@
     "测试：93 项单测全过；Go 工具交叉编译 arm64"
   ],
   "sha256": {
-    "sentry-viewer.py": "2b6cd0f601ca8e92720bbe9d9609cacc6e34b5ded897f694b93dd5ad73d3e383",
+    "sentry-viewer.py": "38e08e6e7f28bf6c0880a583b81904f3288730a237a9d893dc83860695c10dbe",
     "tesla-live-sync.py": "3061ffa4793bba238c24c70a56f1ff763b6958cca5f1b0a251401f675135c665",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -21,7 +24,7 @@
     "scripts/tsf-find-disk.sh": "0041e3ee7235096f37097abc37d939a8058adb9ae94ea99b325834d31b200a0b",
     "scripts/tsf-mount.sh": "a137a6ea61a185bfbc62d7ee64305234ba80f7258c447c70a0206742826a9e68",
     "scripts/tsf-hotplug.sh": "4ba54c4467d3c947aee752b9b3a612a9dd5a813fbcdbab0be70488567d94e65a",
-    "scripts/tsf-refresh.sh": "417158fdccd42044914470cbab1308b2a84ee0079a8f23b098336de4528571ba",
+    "scripts/tsf-refresh.sh": "8ebe002b48d8ec90253eaf83514919084faab49d339e537ae9ca9ed353eec518",
     "scripts/tsf-hotspot.sh": "0a74a6cd1ac1c9a2157dcdba240f14bfd1ca854c4bf4e30ce4d017bcf00c3087",
     "scripts/tsf-aic-init.sh": "30b5b80f492da7ddaeaaad053f7e1a1329e84de1a5c39d226911bfd8a45a064f",
     "scripts/tsf-ts-watchdog.sh": "e77f34cae2cec781cde4c30359548827721a55add08c5ae3aefb533e8e5d3f69",
@@ -35,5 +38,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "BG6ajZJUW3oQ5X7pwuvyZAbtORBU8wmwca6pZmXvqkz3OPnf5I16B+mGWDGiwr5UwFsZoi4LnnaGsTsSi5gwAg=="
+  "sig": "w3WNTs8dajZ/VHNN6qx1VRwqki3CIXE7C7tkVdDDnnIDNFnarNze4JTbPIDwxBYR4yqygztDwiMaiHfKEQP/BQ=="
 }

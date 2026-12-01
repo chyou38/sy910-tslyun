@@ -228,9 +228,9 @@ TSF_MDNS_NAME=$MDNS_NAME
 TSF_USB_LOCK=/tmp/tsf-usb.lock
 
 # ---- 转码 / 作品库 ----
-# 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 3 并发是单硬编实例的平衡点
+# 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 性能模式全开 4 并发
 TSF_VPU_TRANSCODE_ON=1
-TSF_TR_CODES=3
+TSF_TR_CODES=4
 # 作品库(网页「我的作品」): 合成/导出成品落这里; 保留天数在网页里改(1~180 天, 默认 7)
 TSF_LIB=$LIB_DIR
 LIB_TTL_DAYS_DEFAULT=7
@@ -347,8 +347,8 @@ EnvironmentFile=-$CONF
 ExecStart=$PYTHON $TSF_DIR/sentry-viewer.py
 Restart=always
 RestartSec=5
-# 车机写入第一优先: 网页/转码只用 0-2 核并降优先级, 最后一核留给 OTG/gadget 中断
-CPUAffinity=0-2
+# 用户要求性能优先: 网页/转码可用 0-3 全部四核; 车机写入仍由运行期闸门降级
+CPUAffinity=0-3
 Nice=5
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
