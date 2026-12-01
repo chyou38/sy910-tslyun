@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.192"
+APP_VERSION = "3.2.193"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -6379,7 +6379,8 @@ async function pollPrewarm() {
         const l = document.createElement('span');
         l.textContent = r.q.replace('p', 'P') + (r.hw ? ' · 硬解硬编' : ' · 软编兜底');
         const v = document.createElement('span');
-        v.textContent = r.files + ' 个 · 当前' + (d.preview_sec || '') + 's 覆盖 ' + r.cover + '/' + r.total + ' · ' + r.pct + '%';
+        v.textContent = r.files + ' 个 · 覆盖 ' + r.cover + '/' + r.total + ' · ' + r.pct + '%' +
+          '（哨兵/手动保存整片 · 行车记录30秒）';
         row.appendChild(l); row.appendChild(v);
         pbd.appendChild(row);
         const bar = document.createElement('div');
