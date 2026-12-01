@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.107"
+APP_VERSION = "3.2.108"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2221,7 +2221,7 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvgrid.n1 { grid-template-columns:1fr; }
 .lvgrid .lvcell { position:relative; overflow:hidden; background:#000; aspect-ratio:16/9; cursor:zoom-in; }
 .lvgrid.ready .lvcell { aspect-ratio:auto; }
-.lvgrid .lvcell video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+.lvgrid .lvcell video { width:100%; height:100%; object-fit:cover; display:block; background:#000; }
 .lvgrid .lvcell .clabel { position:absolute; right:6px; bottom:6px; font-size:11px; color:#e8eef4; background:rgba(20,24,29,.72); border-radius:6px; padding:2px 7px; pointer-events:none; }
 .lvrow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .lvbtn { padding:9px 14px; border-radius:9px; border:1px solid var(--line2); background:var(--panel2); color:var(--text); font-size:13px; cursor:pointer; }
@@ -2256,7 +2256,7 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .livep.lvfs .lvbody { position:absolute; inset:0; padding:0; margin:0; gap:0; }
 .livep.lvfs .lvstage { position:absolute; inset:0; width:100%; height:100%; max-width:none; margin:0; }
 .livep.lvfs #lv-video { position:absolute; inset:0; width:100%; height:100%; max-height:none; object-fit:contain; margin:0; }
-.livep.lvfs .lvgrid { position:absolute; inset:0; width:100%; height:100%; border-radius:0; gap:2px; grid-auto-rows:1fr; }
+.livep.lvfs .lvgrid { position:absolute; inset:0; width:100%; height:100%; border-radius:0; gap:2px; grid-auto-rows:1fr; aspect-ratio:auto; }
 .livep.lvfs .lvgrid .lvcell { aspect-ratio:auto; }
 .livep.lvfs .lvbar { display:flex; position:absolute; left:0; right:0; bottom:0; z-index:10; margin:0; padding:14px 16px; background:linear-gradient(to top,#000000d9,#00000000); transition:opacity .3s ease; }
 .livep.lvfs.lvbar-hide .lvbar { opacity:0; pointer-events:none; }
@@ -7067,17 +7067,15 @@ function layoutLive() {
 function layoutLiveGrid() {
   const g = document.getElementById('lv-grid');
   if (!g || !g.classList.contains('on')) return;
-  const v0 = g.querySelector('video');
-  if (!v0 || !v0.videoWidth || !v0.videoHeight) return;
   const n = g.querySelectorAll('.lvcell').length;
-  /* 6 路按总览同样的 3x2 排: 左前翼/前视/右前翼 + 左B柱/后视/右B柱; 四路 2x2; 单路 1 列 */
+  /* 6 路按总览同样的 3x2 排: 左前翼/前视/右前翼 + 左B柱/后视/右B柱; 四路 2x2; 单路 1 格 */
   const cols = n >= 5 ? 3 : (n <= 1 ? 1 : 2);
+  const rows = n >= 5 ? 2 : (n <= 1 ? 1 : 2);
   g.style.gridTemplateColumns = 'repeat(' + cols + ',1fr)';
-  const w = g.clientWidth || 0;
-  if (!w) return;
-  const gap = 3;
-  const cw = (w - gap * (cols - 1)) / cols;
-  g.style.gridAutoRows = Math.round(cw * v0.videoHeight / v0.videoWidth) + 'px';
+  g.style.gridTemplateRows = 'repeat(' + rows + ',1fr)';
+  /* 整体比例 = 格子数 × 单格 480x310 —— 与盒子合成的产物同尺寸(六路 1440x620 / 四路 960x620),
+     这样原生六路和"服务端合成"的框一样大, 不再按片源比例缩成一个矮条 */
+  g.style.aspectRatio = (cols * 480) + ' / ' + (rows * 310);
   g.classList.add('ready');
 }
 window.addEventListener('resize', () => { layoutLive(); layoutLiveGrid(); });
@@ -7505,6 +7503,8 @@ function clearLiveGrid() {
   g.classList.remove('on', 'n1', 'ready');
   g.style.gridAutoRows = '';
   g.style.gridTemplateColumns = '';
+  g.style.gridTemplateRows = '';
+  g.style.aspectRatio = '';
   [...g.querySelectorAll('video')].forEach(v => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} });
   g.innerHTML = '';
 }
@@ -7549,6 +7549,7 @@ function buildLiveGrid(vids) {
     el._lvBase = v.url; el._lvQ = gq; el._srcAt = Date.now(); el._retryN = 0;
     setTimeout(() => { if (!el.getAttribute('src')) { el.src = lvUrl(v.url, false, gq); try { el.load(); } catch (e) {} lvArmSwap(el, v.url, gq); } }, ix * 500);
   });
+  layoutLiveGrid();   /* 建好格子立刻定型: 3x2 比例, 不等某一路的 metadata */
   lvCoverSync();
   /* 每秒对齐一次进度, 任一路拖进度条/暂停 → 其余跟随 */
   if (liveSyncTimer) clearInterval(liveSyncTimer);
