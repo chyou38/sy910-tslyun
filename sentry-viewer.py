@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.191"
+APP_VERSION = "3.2.192"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -22588,17 +22588,21 @@ def _img_stat(url):
         return None
     rel = url[len(IMG_URL):]
     try:
-        return s.stat(rel)
+        st = s.stat(rel)
+        if st is not None:
+            return st
     except Exception:
-        # 索引里的 RecentClips 带事件目录, 镜像里实际是平铺文件;
-        # 不做平铺兜底的话, 预缓冲会认为所有行车记录都不存在, 永远跳过它们。
-        parts = [x for x in rel.split("/") if x]
-        if len(parts) == 3 and parts[0] == "RecentClips":
-            try:
-                return s.stat("RecentClips/" + parts[2])
-            except Exception:
-                pass
-        return None
+        pass
+    # 索引里的 RecentClips 带事件目录, 镜像里实际是平铺文件;
+    # imgsrc.stat 对不存在的路径返回 None 而不是抛异常, 所以这里必须显式兜底,
+    # 否则预缓冲会认为所有行车记录都不存在, 永远跳过它们。
+    parts = [x for x in rel.split("/") if x]
+    if len(parts) == 3 and parts[0] == "RecentClips":
+        try:
+            return s.stat("RecentClips/" + parts[2])
+        except Exception:
+            pass
+    return None
 
 
 def _src_exists(src):
