@@ -1,9 +1,9 @@
 {
-  "version": "3.2.200",
+  "version": "3.2.201",
   "date": "2026-12-02",
   "notes": [
+    "live/status 的 live_latest 缓存从8秒延长到60秒，避免每次轮询都遍历6万条clips索引拖高CPU",
     "缩略图改为直读原片: /thumb 与 /api/ovthumb 在没有360p派生时直接物化原片抽一帧(单帧硬解, THUMB_SEM限流)，不再404；派生优先保留",
-    "修复卡顿：tesla-live-sync 旧逻辑每5秒全盘扫描exFAT（CPU 26%），改为至少60秒一轮；live/status 的 live_latest 改为8秒缓存，不再每秒遍历全部 clips 索引",
     "缩略图恢复：完整360p/480p缺失时回退30秒 preview 派生，仍不读原画；总览封面同路径",
     "U盘设置新增可编辑小项：性能限制总开关、播放全放开、CPU核心绑定0-3、转码并发/车机写盘并发/编码线程/转码码率、启动爬坡、合成预热",
     "全开模式默认四核0-3、转码4路、车机写盘4路、编码4线程、nice0、码率100%、无爬坡；限制模式按用户填写的小项生效，保存即时生效",
@@ -22,7 +22,7 @@
     "测试：93 项单测全过；Go 工具交叉编译 arm64"
   ],
   "sha256": {
-    "sentry-viewer.py": "8885a3fcd154cb32b90a93c08599ba3378991e388ec32de653e042fec97d9736",
+    "sentry-viewer.py": "20dbc93818b9968cab04902186e0ddb286243f505821eccc4a288eb5357d5a94",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -45,5 +45,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "Dy58KMjczUhsYjY5b8F9iwL5PJe2CUzKO8OQjfzAGK7SWcaUE+GqJg5xZmU5hsrgiOXqnuP9HqrhajmMU7g5Cg=="
+  "sig": "QwUIU/xN/V0vR7KtJSsLY8roIv3vbXRt490BnK4UOcyVcieod8HZEtYqhSGijmulxcbICqiTbCiKnERVR9emBg=="
 }

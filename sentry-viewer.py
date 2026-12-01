@@ -14402,9 +14402,9 @@ _LIVE_LATEST_CACHE = {"t": 0.0, "v": ("", 0.0)}
 
 
 def live_latest():
-    """状态接口高频轮询; 8 秒内直接复用, 避免每秒遍历 clips.json 全部条目。"""
+    """状态接口高频轮询; 60 秒内直接复用, 避免每次遍历 clips.json 全部条目。"""
     now = time.time()
-    if now - float(_LIVE_LATEST_CACHE.get("t") or 0.0) < 8.0:
+    if now - float(_LIVE_LATEST_CACHE.get("t") or 0.0) < 60.0:
         return _LIVE_LATEST_CACHE.get("v") or ("", 0.0)
     v = _live_latest_uncached()
     _LIVE_LATEST_CACHE.update(t=now, v=v)
