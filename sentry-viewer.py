@@ -11,6 +11,7 @@ import os
 import re
 import hmac
 import hashlib
+import imgsrc
 import math
 import shutil
 import struct
@@ -208,7 +209,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.125"
+APP_VERSION = "3.2.127"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2954,6 +2955,14 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
           <span class="hint">分钟（1–1440，可自行填写）</span>
           <button class="arc-btn" onclick="savePrewarmPolicy()">保存</button>
           <button class="arc-btn" onclick="prewarmNow()">立即预缓冲</button>
+        </div>
+        <div class="arc-clean-row" style="flex-wrap:wrap;gap:6px 12px">
+          <span class="hint">预解码档位</span>
+          <label class="hint" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" class="pw-q" value="360p" onchange="pwEditing=true">360P</label>
+          <label class="hint" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" class="pw-q" value="480p" onchange="pwEditing=true">480P</label>
+          <label class="hint" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" class="pw-q" value="720p" onchange="pwEditing=true">720P</label>
+          <label class="hint" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" class="pw-q" value="1080p" onchange="pwEditing=true">1080P</label>
+          <span class="hint">勾上的才预解码，没勾的只在点开时按需转</span>
         </div>
         <div class="arc-clean-row">
           <span class="hint">预解码时长</span>
@@ -6376,6 +6385,10 @@ async function loadPrewarmPolicy() {
     if (sel && !pwEditing && document.activeElement !== sel) sel.value = String(j.resume_min || 2);
     const pv = document.getElementById('pw-prev');
     if (pv && !pwEditing && document.activeElement !== pv) pv.value = String(j.preview_sec || 60);
+    const qs = Array.isArray(j.qs) ? j.qs : [];
+    document.querySelectorAll('.pw-q').forEach(function (cb) {
+      if (!pwEditing) cb.checked = qs.indexOf(cb.value) >= 0;
+    });
     const lw = document.getElementById('pw-lowwater');
     if (lw && !pwEditing && document.activeElement !== lw) lw.value = String(j.preview_low_water_pct || 10);
     const st = document.getElementById('pw-policy-state');
@@ -6407,7 +6420,7 @@ async function savePrewarmPolicy() {
   if (document.getElementById('pw-lowwater')) document.getElementById('pw-lowwater').value = String(pwater);
   try {
     const j = await (await fetch('/api/prewarm_policy', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({resume_min: mins, preview_sec: psec, preview_low_water_pct: pwater})})).json();
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({resume_min: mins, preview_sec: psec, preview_low_water_pct: pwater, qs: Array.from(document.querySelectorAll('.pw-q')).filter(function (cb) { return cb.checked; }).map(function (cb) { return cb.value; })})})).json();
     toast(j.ok ? ('✅ 已保存：预解码 ' + psec + ' 秒 · 剩余低于 ' + pwater + '% 自动清理 · 停止播放 ' + mins + ' 分钟后恢复') : '❌ 保存失败');
     if (j.ok) pwEditing = false;
     loadPrewarmPolicy();
@@ -15101,11 +15114,10 @@ _THUMB_MIGRATED = {"done": False}
 
 def thumb_cache_path(fp, ss_t=1.0):
     """缩略图缓存路径; 文件不存在或 stat 失败返回 None。抽帧与后台预生成共用同一 key。"""
-    try:
-        st = os.stat(fp)
-    except OSError:
+    st = _src_stat(fp)
+    if not st:
         return None
-    key = hashlib.md5(("%s|%d|%d|%g" % (fp, st.st_size, int(st.st_mtime), ss_t)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d|%g" % (fp, st[0], int(st[1]), ss_t)).encode()).hexdigest()
     return os.path.join(THUMB_DIR, key + ".jpg")
 
 
@@ -15163,6 +15175,9 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False):
     out = thumb_cache_path(fp, ss_t)
     if not out:
         return None
+    src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
+    if not src:
+        return None
     try:                               # 0 字节是上次 ffmpeg 失败留下的残骸, 视为无效缓存
         if os.path.getsize(out) == 0:
             os.remove(out)
@@ -15201,12 +15216,12 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False):
                     if hw:
                         cmd = [VPU_FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
                                "-hwaccel", "rkmpp", "-hwaccel_output_format", "drm_prime",
-                               "-ss", ss, "-i", fp, "-frames:v", "1",
+                               "-ss", ss, "-i", src, "-frames:v", "1",
                                "-vf", "scale_rkrga=w=%d:h=-2,hwdownload,format=nv12" % THUMB_W,
                                "-q:v", "7", tmp]
                     else:
                         cmd = [FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-y",
-                               "-ss", ss, "-i", fp, "-frames:v", "1",
+                               "-ss", ss, "-i", src, "-frames:v", "1",
                                "-vf", "scale=%d:-2" % THUMB_W, "-q:v", "7", tmp]
                     subprocess.run(car_cpu_prefix() + cmd, capture_output=True, timeout=30)
                     if os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
@@ -18696,14 +18711,13 @@ def _variant_path(fp, qv, seconds=0, legacy=False):
     """清晰度缓存文件路径; 源文件一变 (size/mtime) 自然换 key, 不会拿旧缓存糊弄。
     seconds>0 表示只缓存前 N 秒的预缓冲, 与完整缓存分开 key。
     legacy=True 返回旧帧率(15fps)时代的 key, 仅供升级期兜底读取。"""
-    try:
-        st = os.stat(fp)
-    except OSError:
+    st = _src_stat(fp)
+    if not st:
         return ""
     tag = "%s|%s" % (qv, ("p%d" % seconds) if seconds else "full")
     if not legacy:
         tag += "|f%d" % RES_FPS.get(qv, 24)
-    key = hashlib.md5(("%s|%d|%d|%s|%s" % (fp, st.st_size, st.st_mtime, tag, RES_ENC_VER)).encode()).hexdigest()
+    key = hashlib.md5(("%s|%d|%d|%s|%s" % (fp, st[0], st[1], tag, RES_ENC_VER)).encode()).hexdigest()
     base = PREVIEW_DIR if seconds else RES_DIR
     return os.path.join(base, key + ".mp4")
 
@@ -18966,8 +18980,12 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         except Exception:
             pass
         w, h, kbps = RES_SCALE[qv]
+        # 镜像源: ffmpeg 需要真实文件, 先落到临时中转区(用完可回收), 缓存 key 仍按 exFAT 目录项算
+        src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
+        if not src:
+            return fp
         # 软件回退也必须输出 16 对齐尺寸, 与 tsf-vpu-transcode.sh 硬转产物保持一致
-        sw, sh = probe_size(fp) or (0, 0)
+        sw, sh = probe_size(src) or (0, 0)
         tw, th = _scale16(sw, sh, w, h)
         tmp = out + ".%d_%d.tmp" % (os.getpid(), threading.get_ident())
         fps = RES_FPS.get(qv, 24)
@@ -18979,7 +18997,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         soft_cmd = ["sh", "-c",
                     'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n 10 "$0" "$@"',
                     FFMPEG_BIN, "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-threads", enc_threads] + limit_args + ["-i", fp,
+                    "-threads", enc_threads] + limit_args + ["-i", src,
                     "-vf", "fps=%d,scale=%d:%d:flags=bilinear,setsar=1" % (fps, tw, th),
                     "-c:v", "libx264", "-preset", preset,
                     "-b:v", "%dk" % kbps, "-maxrate", "%dk" % (kbps * 3 // 2),
@@ -18996,7 +19014,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0):
         enc_kind = ("hevc" if (qv == "1080p" and os.environ.get("TSF_HEVC", "1") != "0") else "h264")
         vpu_cmd = ["sh", "-c",
                    'echo 300 > /proc/self/oom_score_adj 2>/dev/null; exec nice -n 10 "$0" "$@"',
-                   VPU_TRANSCODE, fp, tmp, str(w), str(h), str(fps), str(kbps),
+                   VPU_TRANSCODE, src, tmp, str(w), str(h), str(fps), str(kbps),
                    str(kbps * 3 // 2), str(kbps * 3), str(seconds or 0), enc_kind]
         try:
             rc = None
@@ -19245,6 +19263,20 @@ def order_files(names):
 # 远程点开可先起播; 有人播放、有完整转码、有用户等待时立即让位。
 PREWARM = {"on": os.environ.get("TSF_PREWARM", "1") != "0", "done": 0, "last": "", "skip": {}, "busy": False}
 PREWARM_Q = "360p"
+PREWARM_QFULL = ("360p", "480p", "720p", "1080p")
+
+
+def prewarm_qs():
+    """网页勾选的预解码档位; 没勾=不预解码, 只在点开时按需转。"""
+    try:
+        v = (load_settings() or {}).get("prewarm_qs")
+    except Exception:
+        v = None
+    if isinstance(v, list):
+        return [q for q in PREWARM_QFULL if q in v]
+    return ["360p"]
+
+
 PREWARM_QS = ["360p"]                   # 360p 是最高优先级: 白天软解补, 任何时候都先保证它;
                                         # 480p/720p 由后台硬解补档(见 hw_fill_loop), 只在 360p 空闲时跑
 PREWARM_PENDING = set()                 # 正在预热的文件, 两个预热线程靠它避免撞同一条
@@ -19287,7 +19319,9 @@ def _preview_pick(qs=None, skip=None):
     """按优先级挑一个还没预缓的缓存视频: 实时浏览在看的文件与哨兵告警并列第一,
     再手动保存, 最后行车记录; 同级内新文件优先。后台硬解补档也复用此顺序。
     (旧版跨分类比 mtime, 行车记录每分钟出新片永远最新, 哨兵/手动保存永远排不上)"""
-    qs = PREWARM_QS if qs is None else qs
+    qs = prewarm_qs() if qs is None else qs
+    if not qs:
+        return None
     skip = PREWARM["skip"] if skip is None else skip
     now = time.time()
     _consume_hot_queue()
@@ -22029,6 +22063,135 @@ def _composite_layout(n, cw, ch):
         cw, cw * 2, ch, cw, ch, cw * 2, ch), cw * 3, ch * 2
 
 
+# ---------- 镜像内文件只读回源 (缓存区没有该片段时直读 teslacam.img) ----------
+IMG_URL = "img://"
+STAGE_DIR = os.environ.get("TSF_STAGE", "/tmp/tsf-stage")
+
+
+def _img_src():
+    """进程共享的镜像只读视图; 镜像被重建/换盘时尝试重建一次。"""
+    try:
+        return imgsrc.shared(IMG)
+    except Exception:
+        try:
+            imgsrc.drop(IMG)
+            return imgsrc.shared(IMG)
+        except Exception:
+            return None
+
+
+def _img_url(cat, name, fn):
+    """镜像里存在该片段则返回 img:// 引用, 否则空串。"""
+    s = _img_src()
+    if not s:
+        return ""
+    rel = "%s/%s/%s" % (cat, name, fn)
+    try:
+        return IMG_URL + rel if s.exists(rel) else ""
+    except Exception:
+        return ""
+
+
+def _img_stat(url):
+    s = _img_src()
+    if not s or not str(url).startswith(IMG_URL):
+        return None
+    try:
+        return s.stat(url[len(IMG_URL):])
+    except Exception:
+        return None
+
+
+def _materialize(url):
+    """把镜像内文件落到临时文件, 供 ffmpeg/合成当真实输入; 命中已有副本直接复用。
+    临时区只做转码中转, 不长期保存原片。"""
+    if not str(url).startswith(IMG_URL):
+        return url
+    rel = url[len(IMG_URL):]
+    st = _img_stat(url)
+    if not st:
+        return ""
+    key = hashlib.sha1(rel.encode()).hexdigest()[:20]
+    out = os.path.join(STAGE_DIR, key + ".mp4")
+    try:
+        if os.path.isfile(out) and os.path.getsize(out) == st[0]:
+            os.utime(out, None)
+            return out
+    except OSError:
+        pass
+    s = _img_src()
+    if not s:
+        return ""
+    tmp = "%s.%d.part" % (out, threading.get_ident())
+    try:
+        os.makedirs(STAGE_DIR, exist_ok=True)
+        with open(tmp, "wb") as f:
+            for chunk in s.iter_range(rel, 0, st[0]):
+                f.write(chunk)
+        os.replace(tmp, out)
+        return out
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return ""
+
+
+def _src_stat(src):
+    """缓存 key 用的 (size, mtime); 镜像源取 exFAT 目录项, 普通文件取 stat。"""
+    if str(src).startswith(IMG_URL):
+        return _img_stat(src)
+    try:
+        st = os.stat(src)
+        return (st.st_size, int(st.st_mtime))
+    except OSError:
+        return None
+
+
+def serve_img(self, url, inline=True, head_only=False):
+    """按 Range 直接从镜像流式发送 (不落地整文件)。"""
+    s = _img_src()
+    rel = url[len(IMG_URL):]
+    st = _img_stat(url)
+    if not s or not st:
+        self._send(404, b"not found")
+        return
+    size = st[0]
+    fn = rel.rsplit("/", 1)[-1]
+    rb = _range_bounds(self.headers.get("Range"), size)
+    if rb in ("BAD", "UNSAT"):
+        self.send_response(416 if rb == "UNSAT" else 400)
+        if rb == "UNSAT":
+            self.send_header("Content-Range", "bytes */%d" % size)
+        self.send_header("Content-Length", "0")
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        return
+    start, end = rb if rb else (0, size - 1)
+    length = max(0, end - start + 1)
+    self.send_response(206 if rb else 200)
+    self.send_header("Content-Type", "video/mp4")
+    self.send_header("Content-Length", str(length))
+    self.send_header("Accept-Ranges", "bytes")
+    self.send_header("Content-Disposition", '%s; filename="%s"' % (
+        "inline" if inline else "attachment", urllib.parse.quote(fn)))
+    if rb:
+        self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+    self.end_headers()
+    if head_only:
+        return
+    sender = getattr(self, "close_connection", False)
+    try:
+        for chunk in s.iter_range(rel, start, length):
+            try:
+                self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+    except Exception:
+        pass
+
+
 def _media_fp(p):
     """只接受 /media/<分类>/<事件>/<文件> 映射到 ARCHIVE, 防目录穿越。"""
     if not p or not p.startswith("/media/"):
@@ -22544,6 +22707,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/media/([\w-]+)/([\w\-. ]+)/([\w\-. ]+)$", path)
         if m:
             fp = safe_media_path(m.group(1), m.group(2), m.group(3))
+            if not fp:
+                fp = _img_url(m.group(1), m.group(2), m.group(3))
+            if str(fp).startswith(IMG_URL):
+                st2 = _img_stat(fp)
+                if not st2:
+                    hdr_only(404)
+                    return
+                hdr_only(200, [("Content-Type", "video/mp4"), ("Content-Length", str(st2[0])),
+                               ("Accept-Ranges", "bytes")])
+                return
             if not fp:
                 hdr_only(404)
                 return
@@ -23315,7 +23488,7 @@ class Handler(BaseHTTPRequestHandler):
                         "comp_used": _compcache_used(), "comp_limit": COMP_CACHE_MAX,
                         "comp_ev_used": _compcache_used("ev"), "comp_ev_limit": COMP_EV_MAX,
                         "comp_br_used": _compcache_used("br"), "comp_br_limit": COMP_BR_MAX,
-                        "qs": PREWARM_QS})
+                        "qs": prewarm_qs()})
         elif path == "/api/speedtest":
             # 真实测速用: 返回指定大小的随机字节, 禁用缓存
             try:
@@ -23408,7 +23581,7 @@ class Handler(BaseHTTPRequestHandler):
                         "sync_busy": usb_sync_busy(),
                         "busy": PREWARM["busy"],
                         "jobs": len(_VARIANT_JOBS), "done": PREWARM["done"],
-                        "last": PREWARM["last"], "qs": PREWARM_QS,
+                        "last": PREWARM["last"], "qs": prewarm_qs(),
                         "night_on": NIGHT_HW["on"], "night_window": _night_window(),
                         "night_busy": NIGHT_HW["busy"], "night_done": NIGHT_HW["done"],
                         "night_last": NIGHT_HW["last"], "night_qs": NIGHT_HW_QS})
@@ -23548,7 +23721,17 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             fp = safe_archive_path(q.get("path", [""])[0])
             if not fp:
+                raw = urllib.parse.unquote(q.get("path", [""])[0] or "").split("?")[0]
+                if raw.startswith("/archive/"):
+                    raw = raw[len("/archive/"):]
+                parts = [x for x in raw.strip("/").split("/") if x]
+                if len(parts) == 3:
+                    fp = _img_url(parts[0], parts[1], parts[2])
+            if not fp:
                 self._send(404, b"not found")
+                return
+            if str(fp).startswith(IMG_URL):
+                serve_img(self, fp, inline=False)
                 return
             out = fp
             qv = q.get("q", [""])[0]
@@ -23619,7 +23802,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             fp = safe_media_path(m.group(1), m.group(2), m.group(3))
             if not fp:
+                fp = _img_url(m.group(1), m.group(2), m.group(3))
+            if not fp:
                 self._send(404, b"not found")
+                return
+            if str(fp).startswith(IMG_URL):
+                # 缓存区还没有这份派生: 直接从镜像只读流式发送(支持 Range 拖动)
+                PLAY_HOLD["ts"] = time.time()
+                serve_img(self, fp, inline=True)
                 return
             # 清晰度: ?q=360p/480p/720p 返回缓存副本; ?preview=10 优先取前10秒预缓冲。
             # sid 绑定播放器会话, 退出后服务端取消该会话的完整转码。
@@ -23837,11 +24027,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         fp = os.path.join(evdir, fn)
         if not os.path.isfile(fp):
-            self._send(404, b"not found")
-            return
-        try:
-            os.stat(fp)
-        except OSError:
+            fp = _img_url(cat, name, fn)
+        if not fp or not _src_stat(fp):
             self._send(404, b"not found")
             return
         try:
@@ -23962,12 +24149,20 @@ class Handler(BaseHTTPRequestHandler):
                                        or preview_low_water_pct()), 30))
             except (TypeError, ValueError):
                 pwater = preview_low_water_pct()
-            save_settings({"prewarm_resume_min": mins, "preview_sec": psec,
-                           "preview_low_water_pct": pwater})
+            try:
+                qs = body.get("qs")
+                qs = [q for q in PREWARM_QFULL if isinstance(qs, list) and q in qs]
+            except Exception:
+                qs = None
+            patch = {"prewarm_resume_min": mins, "preview_sec": psec,
+                     "preview_low_water_pct": pwater}
+            if qs is not None:
+                patch["prewarm_qs"] = qs
+            save_settings(patch)
             _PREWARM_MIN_CACHE["ts"] = 0   # 立刻生效, 不等缓存
             _PREVIEW_SEC_CACHE["ts"] = 0
             self._json({"ok": True, "resume_min": mins, "preview_sec": psec,
-                        "preview_low_water_pct": pwater, "msg": "已保存"})
+                        "preview_low_water_pct": pwater, "qs": prewarm_qs(), "msg": "已保存"})
             return
         if p == "/api/uptest":
             # 上行测速: 收下浏览器发来的随机字节, 回包让前端算耗时

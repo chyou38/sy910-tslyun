@@ -142,6 +142,7 @@ say "安装到 $TSF_DIR ..."
 mkdir -p "$TSF_DIR"
 cp "$SRC_DIR/sentry-viewer.py"      "$TSF_DIR/sentry-viewer.py"
 cp "$SRC_DIR/tesla-live-sync.py"    "$TSF_DIR/tesla-live-sync.py"
+cp "$SRC_DIR/imgsrc.py"             "$TSF_DIR/imgsrc.py"
 cp "$SRC_DIR/tsf-vpu-transcode.sh"  "$TSF_DIR/tsf-vpu-transcode.sh"
 for f in storage-use.sh storage-init.sh prepare-teslacam.sh mkexfat.py \
          ap-portal.py powerkey.py tsf-config.py \

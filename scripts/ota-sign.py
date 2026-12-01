@@ -36,6 +36,7 @@ SIDECARS = [
     "scripts/ap-portal.py",
     "scripts/powerkey.py",
     "scripts/tsf-config.py",
+    "imgsrc.py",
 ]
 
 
