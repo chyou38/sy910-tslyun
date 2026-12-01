@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.186"
+APP_VERSION = "3.2.189"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2962,6 +2962,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
       <div class="storbar"><i id="pwfm4bar"></i></div>
       <div class="storrow"><span class="storlab">视频预缓冲 <span id="pwprev-arrow" onclick="togglePwPrev()" style="cursor:pointer;font-size:11px;color:var(--muted2)">▸</span></span><span class="storval" id="pwprev">读取中…</span></div>
       <div class="storbar"><i id="pwprevbar"></i></div>
+      <div class="hint" id="pwprev-eta" style="margin:-1px 0 7px;color:var(--muted2)">—</div>
       <div id="pwprev-detail" style="display:none;margin:3px 0 7px"></div>
       <div class="storrow"><span class="storlab">列表缩略图</span><span class="storval" id="pwthumb">读取中…</span></div>
       <div class="storbar"><i id="pwthumbbar"></i></div>
@@ -6338,6 +6339,16 @@ async function pollPrewarm() {
     const fv = document.getElementById('pwfm4'), fb2 = document.getElementById('pwfm4bar');
     if (pv) pv.textContent = d.preview_done + ' / ' + d.preview_total + ' · ' + pp + '%';
     if (pb) pb.style.width = pp + '%';
+    const pe = document.getElementById('pwprev-eta');
+    if (pe) {
+      const eta = d.prewarm_eta || 0;
+      const fmtEta = x => x >= 3600 ? (x / 3600).toFixed(1) + ' 小时'
+        : x >= 60 ? Math.round(x / 60) + ' 分钟' : Math.max(1, Math.round(x)) + ' 秒';
+      pe.textContent = eta > 0
+        ? '预计剩余 ' + fmtEta(eta) + '（哨兵/手动保存还差 ' + (d.must_missing || 0) +
+          ' 条整片，行车记录还差 ' + (d.recent_missing || 0) + ' 条 30 秒）'
+        : '当前预缓冲队列已清空';
+    }
     const pbd = document.getElementById('pwprev-detail');
     if (pbd) {
       pbd.innerHTML = '';
@@ -19443,6 +19454,9 @@ _PREWARM_PICK_LOCK = threading.Lock()
 # 转码优先级 (用户定稿 2026-11-23): 实时浏览在看的文件 与 哨兵告警 并列第一,
 # 其次手动保存, 最后行车记录。360p 预缓冲优先于 480p/720p 硬解补档。
 CAT_PRIO = {"SentryClips": 0, "SavedClips": 1, "RecentClips": 2}
+# 用户 2026-12-01 拍板: 哨兵告警(SentryClips)和手动保存(SavedClips)必须先全部整片预缓冲完,
+# 之后才允许占后台转码去做 RecentClips; 这两类不允许被行车记录挤出队列。
+PREWARM_MUST_CATS = ("SentryClips", "SavedClips")
 LIVE_HOT = {}                           # fp -> 最近一次实时浏览请求时间; 120s 无请求自动过期
 PREWARM_HOT_FILE = "/tmp/tsf-prewarm-hot"   # live-sync 搬完的新文件队列, 落地即优先预热
 
@@ -19532,7 +19546,7 @@ def derived_cleanup():
     return n
 
 
-def _preview_pick(qs=None, skip=None, phase="p30"):
+def _preview_pick(qs=None, skip=None, phase="p30", cats=None, sec=None):
     """按优先级挑一个还没预缓的缓存视频: 实时浏览在看的文件与哨兵告警并列第一,
     再手动保存, 最后行车记录; 同级内新文件优先。后台硬解补档也复用此顺序。
     (旧版跨分类比 mtime, 行车记录每分钟出新片永远最新, 哨兵/手动保存永远排不上)
@@ -19549,7 +19563,10 @@ def _preview_pick(qs=None, skip=None, phase="p30"):
         if now - t > 120:
             LIVE_HOT.pop(k, None)
     clips = _clips_index()
-    want_sec = 0 if phase == "full" else preview_seconds()
+    if sec is not None:
+        want_sec = sec
+    else:
+        want_sec = 0 if phase == "full" else preview_seconds()
     for qv in qs:
         best = None   # (rank, -mt, fp, cat, name)
         for rel in clips:
@@ -19557,6 +19574,8 @@ def _preview_pick(qs=None, skip=None, phase="p30"):
             if len(parts) != 3:
                 continue
             cat, name, fn = parts
+            if cats and cat not in cats:
+                continue
             fp = IMG_URL + rel
             if fp in PREWARM_PENDING:
                 continue
@@ -19612,8 +19631,16 @@ def prewarm_loop():
                 # 积压会一直存在; 有人播放时仍然全部让路, 不抢正在看的带宽/CPU。
                 job = None
                 phase = "full"
+                want_sec = 0
                 if "360p" in prewarm_qs():
-                    job = _preview_pick(["360p"], phase="full")
+                    # 第一优先: 哨兵告警 + 手动保存必须全部整片完成
+                    job = _preview_pick(["360p"], phase="full", cats=PREWARM_MUST_CATS)
+                    if not job:
+                        # 行车记录只做 30 秒后台缓冲, 不再整片解码
+                        phase = "recent30"
+                        want_sec = 30
+                        job = _preview_pick(["360p"], phase="recent30",
+                                            cats=("RecentClips",), sec=30)
                 if job:
                     PREWARM_PENDING.add(job[1])
                     PREWARM["busy"] = True
@@ -19649,15 +19676,16 @@ def prewarm_loop():
                     time.sleep(0.5)
 
             threading.Thread(target=_watch_play, daemon=True).start()
-            want_sec = 0
             try:
-                get_variant(fp, qv, slot=False, seconds=0, cancel=job_cancel)
+                get_variant(fp, qv, slot=False, seconds=want_sec, cancel=job_cancel)
                 if job_cancel.is_set():
                     time.sleep(5)
-                elif _variant_ready(fp, qv, 0):
+                elif _variant_ready(fp, qv, want_sec):
                     PREWARM["done"] += 1
-                    PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
-                    PREWARM["last"] = "%s/%s · %s · 全长" % (cat, name, qv)
+                    if phase == "full":
+                        PREWARM["done_full"] = PREWARM.get("done_full", 0) + 1
+                    PREWARM["last"] = "%s/%s · %s · %s" % (
+                        cat, name, qv, "全长" if phase == "full" else "%ds" % want_sec)
                     PREWARM["skip"].pop((fp, qv, phase), None)
                 else:
                     # 片段还在车机落盘中(物化被退避)不算失败, 别让 skip 把人踢出队列一辈子
@@ -19709,12 +19737,22 @@ def hw_fill_loop():
                 continue
             with _PREWARM_PICK_LOCK:
                 job = None
+                phase = "full"
+                want_sec = 0
                 # 勾选档内 480p/720p/1080p 轮转; 当前档没缺口就立即看另一档
                 fill_qs = [q for q in HW_FILL_QS if q in prewarm_qs()]
                 for _ in range(len(fill_qs)):
                     qv_pick = fill_qs[HW_FILL["qidx"] % len(fill_qs)]
                     HW_FILL["qidx"] = (HW_FILL["qidx"] + 1) % len(fill_qs)
-                    job = _preview_pick([qv_pick], HW_FILL["skip"], phase="full")
+                    phase = "full"
+                    want_sec = 0
+                    job = _preview_pick([qv_pick], HW_FILL["skip"], phase="full",
+                                        cats=PREWARM_MUST_CATS)
+                    if not job:
+                        phase = "recent30"
+                        want_sec = 30
+                        job = _preview_pick([qv_pick], HW_FILL["skip"], phase="recent30",
+                                            cats=("RecentClips",), sec=30)
                     if job:
                         PREWARM_PENDING.add(job[1])
                         break
@@ -19749,15 +19787,17 @@ def hw_fill_loop():
             try:
                 # 预缓冲统一走 ffmpeg-rockchip 硬转 (get_variant → tsf-vpu-transcode.sh)
                 if not job_cancel.is_set():
-                    get_variant(fp, qv, slot=False, seconds=0, cancel=job_cancel)
+                    get_variant(fp, qv, slot=False, seconds=want_sec, cancel=job_cancel)
                 if job_cancel.is_set():
                     time.sleep(5)
-                elif _variant_ready(fp, qv, 0):
+                elif _variant_ready(fp, qv, want_sec):
                     HW_FILL["done"] += 1
-                    HW_FILL["last"] = "%s/%s · %s · 全长 · %s" % (cat, name, qv, "硬转")
+                    HW_FILL["last"] = "%s/%s · %s · %s · %s" % (
+                        cat, name, qv, "全长" if phase == "full" else "%ds" % want_sec, "硬转")
+                    HW_FILL["skip"].pop((fp, qv, phase), None)
                     HW_FILL["skip"].pop((fp, qv), None)
                 else:
-                    HW_FILL["skip"][(fp, qv)] = HW_FILL["skip"].get((fp, qv), 0) + 1
+                    HW_FILL["skip"][(fp, qv, phase)] = HW_FILL["skip"].get((fp, qv, phase), 0) + 1
                     time.sleep(60)
             finally:
                 job_cancel.set()
@@ -19964,6 +20004,7 @@ def _preview_stats_build():
     cover = {q: set() for q in qs}       # 完整版或达到当前预解码时长的部分版
     cover_any = {q: set() for q in qs}   # 任意长度覆盖
     cover_full = {q: set() for q in qs}  # 全长档覆盖(能被合成/导出/完整播放直接命中)
+    cover_30 = {q: set() for q in qs}    # 30 秒档覆盖(行车记录后台缓冲目标)
     # 分母只算"镜像里真实还在"的片段: RecentClips 会滚动删除, 索引里留着历史条目,
     # 拿索引总数当分母会让进度条永远卡在个位数(实测 40/822 看着像没进展)
     clips = set()
@@ -19988,16 +20029,36 @@ def _preview_stats_build():
                 cover_any[qv].add(rel)
                 if sec is None:
                     cover_full[qv].add(rel)
+                if sec is not None and int(sec) == 30:
+                    cover_30[qv].add(rel)
                 if sec is None or int(sec) >= target_sec:
                     files_cur[qv] += 1
                     cover[qv].add(rel)
     except OSError:
         pass
+    # 预估剩余时间: 哨兵/手动保存按整片 ~21s/条(360p), 行车记录按 30 秒 ~6s/条;
+    # 其他档位按经验倍率放大。只统计镜像里真实还在的片段。
+    rate_full = {"360p": 21, "480p": 25, "720p": 30, "1080p": 34}
+    rate_30 = {"360p": 6, "480p": 7, "720p": 9, "1080p": 11}
+    must = {r for r in clips if r.startswith(("SentryClips/", "SavedClips/"))}
+    recent = {r for r in clips if r.startswith("RecentClips/")}
+    must_missing = 0
+    recent_missing = 0
+    eta = 0
+    for q in prewarm_qs():
+        if q not in qs:
+            continue
+        mm = len(must - cover_full[q])
+        rm = len(recent - cover_30[q])
+        must_missing += mm
+        recent_missing += rm
+        eta += mm * rate_full.get(q, 21) + rm * rate_30.get(q, 6)
     d = {"files": files, "files_cur": files_cur,
          "cover": {q: len(v) for q, v in cover.items()},
          "cover_any": {q: len(v) for q, v in cover_any.items()},
          "cover_full": {q: len(v) for q, v in cover_full.items()},
-         "src": len(clips), "sec": target_sec}
+         "must_missing": must_missing, "recent_missing": recent_missing,
+         "eta_sec": int(eta), "src": len(clips), "sec": target_sec}
     _PREVIEW_STATS_CACHE["ts"] = time.time()
     _PREVIEW_STATS_CACHE["d"] = d
     _PREVIEW_STATS_CACHE["busy"] = False
@@ -20027,6 +20088,7 @@ def _preview_stats():
     return {"files": {q: 0 for q in qs}, "files_cur": {q: 0 for q in qs},
             "cover": {q: 0 for q in qs}, "cover_any": {q: 0 for q in qs},
             "cover_full": {q: 0 for q in qs},
+            "must_missing": 0, "recent_missing": 0, "eta_sec": 0,
             "src": len(_clips_index()), "sec": preview_seconds()}
 
 
@@ -24178,6 +24240,9 @@ class Handler(BaseHTTPRequestHandler):
                 sys_used = sys_total = 0
             self._json({"preview_done": pdone, "preview_total": ptotal,
                         "preview_by": qrows, "preview_sec": pst.get("sec", preview_seconds()),
+                        "prewarm_eta": pst.get("eta_sec", 0),
+                        "must_missing": pst.get("must_missing", 0),
+                        "recent_missing": pst.get("recent_missing", 0),
                         "preview_full": pfull, "prewarm_last": PREWARM.get("last") or "",
                         "thumb_done": min(tstat["done"], src), "thumb_total": src,
                         "thumb_files": tstat["files"], "thumb_bytes": tstat["bytes"],
