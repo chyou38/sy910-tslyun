@@ -1,18 +1,17 @@
 {
-  "version": "3.2.102",
+  "version": "3.2.103",
   "date": "2026-12-01",
   "notes": [
-    "准实时预览改为只合成片段末尾 15 秒(六路各自定位到自己的末尾再拼), 看到的是刚刚而不是十分钟前的开头",
-    "实测末尾 15 秒六路: 首次 12.5 秒出片(整段要 44 秒), 首字节 1.7 秒, 二次点击 0.17 秒命中缓存",
-    "末尾模式一律用原片做输入(preview 短档只有前 30 秒, 用它算末尾会定位到片段中段)",
-    "合成缓存 key 增加末尾标记, 末尾片段与整段缓存分开互不覆盖",
-    "实时预览播放框保持 16:9 满宽, 与「哨兵总览」播放器同尺寸",
-    "六路全景保持 3 列 2 行横向长方形拼图(1440x620)",
-    "多路合成仍强制 480p 上限, 避免 1080p/原画把 6 路 4K 解码占死 worker",
+    "实时预览补上居中播放键: 关掉自动播放(或手动暂停)时不再只剩模糊占位卡死, 点按钮即播",
+    "出过帧后不再回盖模糊占位: 暂停/未自动播放时画面保留, 只叠一个播放键",
+    "播放/暂停/播完/重载事件自动同步播放键显隐",
+    "准实时预览只合成片段末尾 15 秒, 六路各自末尾对齐; 实测首次 12.5 秒, 二次 0.17 秒",
+    "播放框固定 16:9 满宽, 与「哨兵总览」播放器同尺寸; 六路保持 3 列 2 行横向长方形拼图",
+    "多路合成强制 480p 上限(成片单格只有 480 宽), 避免 1080p/原画占死 worker",
     "保留: 低档优先队列+抢占、双池缓存、faststart 转正、断连不杀合成、车机写盘优先让路"
   ],
   "sha256": {
-    "sentry-viewer.py": "367d11b18bc76cd9d9d5425e057bbd4f001c2b4ea13c2fd0e0a27df8a6c42d35",
+    "sentry-viewer.py": "f4971613df920d45ecb8bf28263340b032e1c2dbd42830005ede6ff6edc0c24e",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -31,5 +30,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "wSSlQ5HyPSnOucpi8muv4tZeyHeUvLIpwJy5Ps2h4NK5ucJMNOXDFLrEt59HAaaP+E7up8TdumL1Ql/CnLHkAg=="
+  "sig": "emlAiQvdN0sDxmE+0Ld2n1Tm8+0ZNPsw6RpLU7M41Z0n4Rb/7Kp1+7oBLCNDTs3ozMVNB35/LBzQ5ag7BPqhBA=="
 }

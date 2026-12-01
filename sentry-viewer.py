@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.102"
+APP_VERSION = "3.2.103"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -2235,6 +2235,14 @@ body.livemode #grid, body.livemode #empty { display:none !important; }
 .lvstage .lvcover::after, .lvgrid .lvcell .lvcover::after { content:''; position:absolute; inset:0;
   background:radial-gradient(circle at center, #0000001f, #00000059); }
 .lvstage.playing .lvcover, .lvgrid.playing .lvcover { opacity:0; pointer-events:none; }
+/* 已经出过帧就不要再盖模糊占位: 关掉自动播放/手动暂停时也要能看到画面, 只留居中播放键 */
+.lvstage.frame .lvcover { opacity:0; pointer-events:none; }
+.lvstage .lvbig { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:6;
+  width:64px; height:64px; padding:0 0 0 5px; border:0; border-radius:50%; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  background:#000000b8; color:#fff; font-size:24px; line-height:1;
+  box-shadow:0 6px 20px #00000066; -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); }
+.lvstage .lvbig:active { transform:translate(-50%,-50%) scale(.94); }
 .lvgrid .lvcell .clabel { z-index:5; }
 /* 实时浏览全屏: 视频铺满 + 底部悬浮播放条 + 自动隐藏 (与主播放器一致) */
 .lvbar { display:none; }
@@ -2721,6 +2729,7 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div class="lvstage" id="lvstage">
       <video id="lv-video" controls playsinline muted></video>
       <div class="lvcover"><img class="lvcoverbg" id="lvcoverbg" alt=""></div>
+      <button class="lvbig" id="lv-big" onclick="lvBigPlay(event)" title="播放">▶</button>
     </div>
     <div class="lvgrid" id="lv-grid"></div>
     <div class="ovbar lvbar" id="lvbar">
@@ -7068,6 +7077,9 @@ function layoutLiveGrid() {
 window.addEventListener('resize', () => { layoutLive(); layoutLiveGrid(); });
 const _lvSingle = document.getElementById('lv-video');
 if (_lvSingle) _lvSingle.addEventListener('loadedmetadata', layoutLive);
+/* 播放状态一变就同步: 播起来收播放键, 暂停/播完/重新加载再把键露出来 */
+if (_lvSingle) ['play','pause','ended','canplay','playing','emptied','waiting'].forEach(
+  en => _lvSingle.addEventListener(en, () => { try { lvCoverSync(); } catch (e) {} }));
 
 let liveCam = localStorage.getItem('tsflivecam') || 'front';
 /* 画质: 与回放共用本地/远程默认档位, 并按网络类型分别记住手动选择 */
@@ -7104,6 +7116,16 @@ function lvBufferThenPlay(v) {
   };
   tick();
 }
+/* 关掉自动播放时(或手动暂停后)的播放入口: 以前只有模糊占位、没有播放键, 画面就卡死 */
+function lvBigPlay(ev) {
+  if (ev) { try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {} }
+  const v = document.getElementById('lv-video');
+  if (!v) return;
+  const b = document.getElementById('lv-big');
+  if (b) b.style.display = 'none';
+  lvBufferThenPlay(v);
+}
+
 function liveCompositePlay(list, ev) {
   const vid = document.getElementById('lv-video');
   const stage = document.getElementById('lvstage');
@@ -7186,8 +7208,17 @@ function lvVids() {
 /* 占位显隐: 与主播放器 ovCoverSync 同一判据 (解码就绪且真在播才撤掉模糊占位) */
 function lvCoverSync() {
   const st = document.getElementById('lvstage'), v = document.getElementById('lv-video');
-  if (st && v) st.classList.toggle('playing',
-    !!(v.style.display !== 'none' && v.readyState >= 3 && !v.paused && !v.ended));
+  if (st && v) {
+    st.classList.toggle('playing',
+      !!(v.style.display !== 'none' && v.readyState >= 3 && !v.paused && !v.ended));
+    /* 出过帧就记 frame: 暂停/未自动播放时不再盖模糊占位 */
+    st.classList.toggle('frame', !!(v.style.display !== 'none' && v.videoWidth > 0 && v.readyState >= 2));
+    const big = document.getElementById('lv-big');
+    if (big) {
+      const vis = (v.style.display !== 'none' && (v.paused || v.ended || v.readyState < 3));
+      big.style.display = vis ? 'flex' : 'none';
+    }
+  }
   const g = document.getElementById('lv-grid');
   if (g) {
     const lead = g.querySelector('video');
@@ -7392,7 +7423,7 @@ function renderLive(ev) {
     if (cbg && cbg.getAttribute('src') !== turl) cbg.src = turl;
     if (v && vid.getAttribute('src') !== want) {
       vid.src = want; lvArmSwap(vid, v.url);
-      if (OPEN_AUTOPLAY) vid.play().catch(() => {});   /* 个性化关掉自动播放时停在模糊占位 */
+      if (OPEN_AUTOPLAY) vid.play().catch(() => {}); else lvCoverSync();   /* 关掉自动播放时: 露播放键等用户点 */
     }
     layoutLive();
     lvCoverSync();
