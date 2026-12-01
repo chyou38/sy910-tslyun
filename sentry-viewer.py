@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.172"
+APP_VERSION = "3.2.174"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -14881,9 +14881,6 @@ class _CarTranGate:
         self.cond = threading.Condition()
         self.active = 0
     def _limit(self):
-        # 有人播放(尤其 6 路合成)时, 后台转码只留 1 路, 其余让给播放和车机写盘
-        if PLAYBACK_SESSIONS:
-            return 1
         return self.perf if drive_perf() else self.normal
 
     def acquire(self, timeout=1):
@@ -18925,9 +18922,23 @@ def _archive_first_wait(cancel=None, limit=600):
     return True
 
 
-def _run_transcode_cmd(cmd, cancel=None, timeout=900, env=None):
+def _run_transcode_cmd(cmd, cancel=None, timeout=900, env=None, priority=False):
     """缓存优先: 先等 live-sync 缓存/网页管理 U 盘结束, 再开始转码。
+    有人播放时: 后台转码(priority=False)一律不跑, 全部算力/带宽让给播放;
+    只有用户点播正在等画面的转码(priority=True)才放行。
     行车记录写入期间并发压到 2 并钉 0-2 核; 停车哨兵/空闲用满 4 核。"""
+    with PLAYBACK_LOCK:
+        playing = bool(PLAYBACK_SESSIONS)
+    if playing and not priority:
+        return None                # 有人在看: 后台转码全部停, 算力和带宽都给播放
+    try:
+        comp_busy = bool(COMP_QUEUE) or any(
+            (COMP_JOBS.get(k) or {}).get("state") == "running"
+            for k in (COMP_ACTIVE.get("key") or "",) if k)
+    except NameError:
+        comp_busy = False
+    if comp_busy and not priority:
+        return None                # 六路合成在跑/排队: 后台补档同样全部让路
     if not _archive_first_wait(cancel, min(600, timeout or 600)):
         return None
     car = driving_writing()
@@ -19100,7 +19111,7 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
             if use_vpu:
                 vpu_env = dict(os.environ, FFMPEG=VPU_FFMPEG_BIN, FFPROBE=VPU_FFPROBE_BIN,
                                TSF_VPU_ENC_THREADS=enc_threads)
-                rc = _run_transcode_cmd(vpu_cmd, cancel, env=vpu_env)
+                rc = _run_transcode_cmd(vpu_cmd, cancel, env=vpu_env, priority=user_wait)
                 if rc is None:
                     return fp
                 if rc != 0 and rc != 2:
@@ -19114,14 +19125,14 @@ def get_variant(fp, qv, slot=True, cancel=None, seconds=0, user_wait=False):
                         os.unlink(tmp)
                     except OSError:
                         pass
-                    rc = _run_transcode_cmd(vpu_cmd, cancel, env=vpu_env)
+                    rc = _run_transcode_cmd(vpu_cmd, cancel, env=vpu_env, priority=user_wait)
                     if rc is None:
                         return fp
                 if rc != 0:
                     print("[VPU] %s 硬转失败, 回退软件" % qv, flush=True)
-                    rc = _run_transcode_cmd(soft_cmd, cancel)
+                    rc = _run_transcode_cmd(soft_cmd, cancel, priority=user_wait)
             else:
-                rc = _run_transcode_cmd(soft_cmd, cancel)
+                rc = _run_transcode_cmd(soft_cmd, cancel, priority=user_wait)
             if rc is None:
                 return fp
             if rc == 0 and os.path.isfile(tmp) and os.path.getsize(tmp) > 0:
@@ -21966,6 +21977,10 @@ class _CompPreempted(BaseException):
     否则会删掉 .part 并标 error, 任务就丢了。"""
 
 
+class _CompCancelled(BaseException):
+    """客户端关闭服务端播放 -> 合成当场作废, 不转正、不重排。"""
+
+
 def _comp_prio(qv):
     return COMP_PRIO.get(qv, 2)
 
@@ -22014,6 +22029,33 @@ def _comp_enqueue(paths, qv, cfile, cpart, offset=0.0, tail=0.0):
         return job
 
 
+def _comp_cancel(cfile):
+    """客户端关掉服务端播放/断连 -> 立刻停掉这次六路合成, 不留后台进程烧 CPU。"""
+    if not cfile:
+        return
+    with COMP_QCOND:
+        COMP_QUEUE[:] = [it for it in COMP_QUEUE if it[2] != cfile]
+        job = COMP_JOBS.get(cfile)
+        if not job or job.get("state") not in ("queued", "running"):
+            return
+        job["state"] = "cancelled"
+        if (COMP_ACTIVE.get("key") or "") == cfile:
+            p = COMP_ACTIVE.get("proc")
+            if p is not None:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        try:
+            part = job.get("part")
+            if part and os.path.isfile(part):
+                os.unlink(part)
+        except OSError:
+            pass
+        _comp_dbg("cancel %s (client gone)" % os.path.basename(cfile))
+        COMP_QCOND.notify_all()
+
+
 def _comp_ensure_worker():
     with COMP_WORKER_LOCK:
         th = COMP_WORKER.get("thread")
@@ -22060,6 +22102,14 @@ def _comp_worker():
                 COMP_QUEUE.sort(key=lambda it: (it[0], it[1]))
                 COMP_QCOND.notify_all()
             _comp_dbg("requeue %s after preempt" % os.path.basename(job.get("cfile") or ""))
+        except _CompCancelled:
+            job["state"] = "cancelled"
+            try:
+                if job.get("part") and os.path.isfile(job["part"]):
+                    os.unlink(job["part"])
+            except OSError:
+                pass
+            _comp_dbg("cancelled %s (client gone)" % os.path.basename(job.get("cfile") or ""))
         except BaseException as ex:
             try:
                 job["state"] = "error"
@@ -22078,7 +22128,7 @@ def _comp_preheat_loop():
     """哨兵事件后台自动预合成 (只做 SentryClips, 普通 RecentClips 不碰):
     事件一落地就合成好, 打开即播、可直接跳到事发时刻。
     每 60 秒扫最近 5 个事件, 一次只排一个; 真跑合成由 COMP worker 串行执行并给车机写入让路。"""
-    if os.environ.get("TSF_COMP_PREHEAT", "1") == "0":
+    if os.environ.get("TSF_COMP_PREHEAT", "0") == "0":
         return
     time.sleep(45)
     while True:
@@ -22191,6 +22241,8 @@ def _comp_produce(job):
         if job.get("preempted"):
             # 被更低档位打断: .part 留着, 让 worker 把任务放回队列重跑
             raise _CompPreempted("preempted")
+        if job.get("state") == "cancelled":
+            raise _CompCancelled("client gone")
         if not (os.path.isfile(cpart) and os.path.getsize(cpart) > 1024):
             raise RuntimeError("合成没有产出数据")
         # remux faststart: 只换封装不重编码, 让文件带 moov 索引 -> 可拖动/可跳转
@@ -23331,10 +23383,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     break
                 if time.time() - idle > 45:
+                    if job_key:
+                        _comp_cancel(job_key)   # 45 秒没人读: 认定客户端已不看, 停合成
                     break
                 time.sleep(0.08)
         except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+            # 客户端不看了(关页面/切走/断网): 立刻停掉六路合成, 不等它跑完整段
+            if job_key:
+                _comp_cancel(job_key)
         return True
 
     def _composite_stream(self):
