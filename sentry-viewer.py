@@ -223,7 +223,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.180"
+APP_VERSION = "3.2.181"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -3625,9 +3625,9 @@ function wantComposite(n) {
   return !(isLanNet || netKindSrv === 'lan');
 }
 function compositeQ(n) {
+  /* 服务端合成画布固定 1440x620, 720p/1080p/原画不会多一个像素, 只保留 360p/480p */
   let q = effQ(n);
-  if (!q || q === 'orig' || q === '1080p') q = '720p';
-  return q;
+  return q === '480p' ? '480p' : '360p';
 }
 function compositeBase(vids) {
   return '/api/composite/stream?' + vids.map(v => 'p=' + encodeURIComponent(v.url)).join('&');
@@ -4296,6 +4296,11 @@ function ovModeSync() {
     return;
   }
   if (n < 2) { b.style.display = 'none'; return; }
+  if (comp) {
+    if (ovQ !== '360p' && ovQ !== '480p') ovQ = '360p';
+    const qb = document.getElementById('ovq');
+    if (qb) { qb.textContent = ovQLabel(ovQ); qb.classList.toggle('hi', ovQ !== '360p'); }
+  }
   b.style.display = '';
   b.classList.add('mode');
   b.classList.toggle('ok', comp);
@@ -4829,6 +4834,8 @@ function ovStopAll() {
 /* 切换播放画质: 只换当前 6 路的 src, 保留播放进度; 新档位立刻排进服务端转码队列 */
 function ovSetQuality(q, opts) {
   opts = opts || {};
+  const _vs0 = ovVids();
+  if (_vs0.length && _vs0[0]._composite && q !== '360p' && q !== '480p') q = '360p';
   ovQ = q;
   ovResetNoProg(); ovNoProgReloads = 0;
   if (!opts.keepFail) ovQFail = [];
@@ -4880,8 +4887,11 @@ function ovSetQuality(q, opts) {
     body: JSON.stringify({ paths: vs.map(v => v._base), q: q }) }).catch(() => {}); } catch (e) {}
 }
 function ovCycleQ() {
-  const list = ['360p', '480p', '720p', '1080p', 'orig'];
-  ovSetQuality(list[(list.indexOf(ovQ) + 1) % list.length]);
+  const vs = ovVids();
+  const comp = !!(vs.length && vs[0]._composite);
+  const list = comp ? ['360p', '480p'] : ['360p', '480p', '720p', '1080p', 'orig'];
+  const i = list.indexOf(ovQ);
+  ovSetQuality(list[(i < 0 ? 0 : i + 1) % list.length]);
 }
 /* 合成格未播放时的占位: 把 6 路各自的缩略图按 3x2 拼起来(和真实合成画面同布局),
    每张做高斯模糊, 不露出原始首帧, 也不放播放键 */
