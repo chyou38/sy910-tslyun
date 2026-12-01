@@ -1,14 +1,14 @@
 {
-  "version": "3.2.113",
+  "version": "3.2.114",
   "date": "2026-12-01",
   "notes": [
-    "总览顶部模式按钮文案精简: 「服务端合成」/「六路原生」, 去掉「· 1 条流」",
+    "总览顶部模式按钮: 文案精简为「服务端合成」/「六路原生」, 点击后文本稳定不闪空",
     "点击走全局事件委托, 不会被降档/重试提示覆盖失效",
     "点击后先翻转文字与颜色再重建播放器, 保证即时反馈(带 ⇄ 角标)",
     "准实时浏览: 六路原生 16:9 满框, 只保留中间大播放键; 只取片段末尾 15 秒"
   ],
   "sha256": {
-    "sentry-viewer.py": "f566d51c8ff4ffa4eec6e8256db728b688e39df04db7f50cf497944154a3f385",
+    "sentry-viewer.py": "9ba05b799b0025e45066a4ae12185e08338f9a686e65d2e4c9c26087cac104b4",
     "tesla-live-sync.py": "c144bd8123d1f61248b182043e04e9885c874a3643a88b22984adfcb5525b024",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -27,5 +27,5 @@
     "scripts/powerkey.py": "204638eeb44da6d9e45a41a676af46f277697f593225c42f90460ca1a5661f13",
     "scripts/tsf-config.py": "31c182ceee6de870e15d10574d09dde49a835985659c7025c9d8aa275adda824"
   },
-  "sig": "2CBrylOuBJwpIxwi6u0fh/3IA5hAK+W8Iw1v7TEWr3VuzYmF6ManUuBfbTBSpyYc9SGy1nGfcsz9j1N8QvLtAQ=="
+  "sig": "p9+77F+2O26ejlyb7UIZ7tcu0yKCcQ+CdeRZZ6dLhPADBpuzDoJQEwX76Qvzb8Ctzg6t1HCkQVbAg/gm2++bCA=="
 }

@@ -208,7 +208,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.113"
+APP_VERSION = "3.2.114"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -4283,9 +4283,18 @@ function ovModeSync() {
   if (!b) return;
   if (ovBadgeT) { clearTimeout(ovBadgeT); ovBadgeT = null; }
   const vs = ovVids();
-  const comp = !!(vs[0] && vs[0]._composite);
-  const n = vs[0] ? ((+vs[0]._nativeN) || vs.length) : 0;
-  if (n < 2) { b.style.display = 'none'; b.textContent = ''; b.onclick = null; return; }
+  const evs = (ovEv && ovEv.videos) || [];
+  let comp, n;
+  if (vs[0]) {
+    comp = !!vs[0]._composite;
+    n = (+vs[0]._nativeN) || vs.length;
+  } else if (evs.length) {
+    n = Math.min(6, evs.length);
+    comp = ovModeOv === 'comp' || (ovModeOv !== 'native' && wantComposite(n));
+  } else {
+    return;
+  }
+  if (n < 2) { b.style.display = 'none'; return; }
   b.style.display = '';
   b.classList.add('mode');
   b.classList.toggle('ok', comp);
@@ -5042,7 +5051,7 @@ function ovBuildGrid(ev, ix) {
       vid._base = ''; vid._qswapped = false; vid._composite = false;
     }
   });
-  if (vids.length) { ovModeSync(); }
+  if (vids.length) { ovModeSync(); setTimeout(ovModeSync, 900); setTimeout(ovModeSync, 2600); }
   else { ovBadge('没有可播放的画面', false); }
   /* 时间轴: 段数用于把进度条拉成整条视频的总长 */
   ovTL.n = groupVideos((ev && ev.videos) || []).length || 1;
