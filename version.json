@@ -1,35 +1,12 @@
 {
-  "version": "3.2.207",
+  "version": "3.2.208",
   "date": "2026-12-02",
   "notes": [
-    "首次点播改为3秒360p快档并放宽到20秒，避免4K原片物化后5秒档仍超时退原画",
-    "live_status 复用 list_events 缓存，去掉每次状态轮询的目录枚举与尾部读",
-    "修复预解码档位未从settings.json读回：网页取消勾选后仍默认360p整片预热，持续抢CPU/IO",
-    "live_status 改用一次线性索引扫描，去掉263次目录枚举；首次状态从4.6秒降到亚秒级",
-    "首次点播改为5秒360p快档，避免4K原片物化+10秒档超过等待后退回77MB原画导致卡死",
-    "修复 RecentClips 最新未写完片段: 列表/状态/原画均跳过无 moov 的死片段; 播放期间缩略图改用占位图，不抢IO",
-    "修复 /api/live/status 每次轮询全量遍历6万条 clips.json: 改用折叠事件名+60秒缓存，消除viewer 80% CPU与5.9秒状态延迟",
-    "live/status 的 live_latest 缓存从8秒延长到60秒，避免每次轮询都遍历6万条clips索引拖高CPU",
-    "缩略图改为直读原片: /thumb 与 /api/ovthumb 在没有360p派生时直接物化原片抽一帧(单帧硬解, THUMB_SEM限流)，不再404；派生优先保留",
-    "缩略图恢复：完整360p/480p缺失时回退30秒 preview 派生，仍不读原画；总览封面同路径",
-    "U盘设置新增可编辑小项：性能限制总开关、播放全放开、CPU核心绑定0-3、转码并发/车机写盘并发/编码线程/转码码率、启动爬坡、合成预热",
-    "全开模式默认四核0-3、转码4路、车机写盘4路、编码4线程、nice0、码率100%、无爬坡；限制模式按用户填写的小项生效，保存即时生效",
-    "用户点播全放开：播放中的转码/合成跳过并发槽、CPU绑定、nice、车机写入等待和缓存搬运等待；行车/写盘期间也不限",
-    "缓存限速改为独立开关（不再跟随行车锁）；tsf-refresh只sync车机盘；总览封面只读派生档；合成末尾无完整档时回退30s预览派生",
-    "性能模式全开：CPUAffinity 0-3、TSF_TR_CODES=4、车机写入转码 4 槽；性能模式启动不再做 1/2 路爬坡",
-    "总览封面只读 360p/240p/480p 派生，单并发拼图，不再为每张卡片解码 6 路原画；修复列表缩略图把 IO/VPU 拖死",
-    "tsf-refresh 只 sync 车机盘挂载点，避免每 15 秒全局 sync 刷缓存区脏页导致 D 状态卡死、播放无响应",
-    "审计全量修复：img:// 事件读路径统一（封面/推送/导出/合成/遥测/下载全部回源镜像，RecentClips 平铺兼容）",
-    "车机写入优先：后台转码/预缓冲统一过闸，用户点播仍限速让路；存储切换/初始化持 U 盘锁并停服务，失败自动恢复 viewer",
-    "电源键短按新增推最新事件（独立进程，不抢 80 端口）；OTA 清单补齐 imgsrc.py 与 storage-init/use.sh",
-    "电源键/热点/AP/OTG 看门狗与体检链路按 SY910 实际日志、网卡名、gadget 名自适应",
-    "前端：合成换档同步 curQ、旧 B 交换按代作废、深链顺序修正、水印不再依赖 SEI、多路探测防竞争",
-    "安全：代理头只信本机回环；设置网关上传统一走临时文件+流式转发；统一 nosniff/SAMEORIGIN/Referrer-Policy",
-    "同步器：索引/状态/调度文件内容不变不重写，减少 eMMC 写入；SentryClips 纳入常规扫描",
-    "测试：93 项单测全过；Go 工具交叉编译 arm64"
+    "缩略图优先：未补齐前暂停视频预缓冲；镜像原片抽帧改走本机Range流，不再整片物化",
+    "缩略图优先：未补齐前暂停视频预缓冲；镜像原片抽帧改走本机Range流，不再整片物化"
   ],
   "sha256": {
-    "sentry-viewer.py": "677edb916cc6e4f141821cc70cf4e2ad14712a0cf22705e4aee91516d6512692",
+    "sentry-viewer.py": "b34b1df8c395c1651e29cfcc9625d3d4b0edbab50f870096589b1e95371bfc75",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -52,5 +29,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "tnW27ZsfOSeldVUo1tAP012Vp5syxGZANFtmCgB+0TQ0JUSiqc6rda9OoMPWUrbe5bOMiBxTz1rWzXkh/mtmCA=="
+  "sig": "tIEe/vIXVAgbFiolnrqsQpX2QoJ0zKDUa7bH6kEHn1rJF6tJxTQnl7vagARAZZvw8AOyRvP0SpZ8joovPIYvBw=="
 }

@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.207"
+APP_VERSION = "3.2.208"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -5145,23 +5145,20 @@ function ovCycleQ() {
 function ovCoverSix(cov, vids) {
   if (!cov || !vids || !vids.length) return;
   const key = vids.map(v => v.url.split('/').pop()).join('|');
-  if (cov.dataset.key === key && cov.querySelector('.cov6')) return;   /* 同一组, 不用重建 */
+  if (cov.dataset.key === key && cov.querySelector('.cov6img')) return;
   cov.dataset.key = key;
   cov.innerHTML = '';
-  const g = document.createElement('div'); g.className = 'cov6';
-  vids.slice(0, 6).forEach(v => {
-    const img = document.createElement('img'); img.className = 'cov6img'; img.alt = '';
-    img.loading = 'lazy';
-    const thumb = v.url.replace('/media/', '/thumb/');
-    img.src = thumb;
-    /* 缩略图没生成/取不到时补一次带参数的请求, 仍失败就藏掉, 留模糊深色底, 不出白块 */
-    img.onerror = function () {
-      if (!img.dataset.retry) { img.dataset.retry = '1'; img.src = thumb + (thumb.indexOf('?') >= 0 ? '&' : '?') + 't=1'; }
-      else { img.style.visibility = 'hidden'; }
-    };
-    g.appendChild(img);
-  });
-  cov.appendChild(g);
+  /* 一次拼图请求覆盖 6 格; 不再让 6 个 video 格各打三次 /thumb 把连接池占满 */
+  try {
+    const ps = vids[0].url.split('?')[0].split('/');
+    if (ps[2] && ps[3]) {
+      const img = document.createElement('img'); img.className = 'cov6img'; img.alt = '';
+      img.loading = 'lazy';
+      img.src = '/api/ovthumb?cat=' + encodeURIComponent(ps[2]) + '&name=' + encodeURIComponent(ps[3]);
+      img.onerror = function () { img.style.visibility = 'hidden'; };
+      cov.appendChild(img);
+    }
+  } catch (e) {}
 }
 function ovBuildGrid(ev, ix, keepHold) {
   const g = document.getElementById('ovgrid');
@@ -5284,20 +5281,10 @@ function ovBuildGrid(ev, ix, keepHold) {
         const cbg = c.querySelector('.ovcoverbg');
         /* 缩略图多帧兜底: t=1 不行退 t=2, 再不行 t=3; 同时给 video 挂 poster,
            这样 iOS/飞书内嵌浏览器在数据没到时画的是这张图, 而不是那个大播放键 */
-        const tbase = v.url.split('?')[0].replace('/media/', '/thumb/');
-        if (cbg) {
-          cbg.dataset.base = tbase;
-          cbg.onerror = function () {
-            const step = (+cbg.dataset.step || 1) + 1;
-            if (step <= 3) { cbg.dataset.step = step; cbg.src = tbase + '?t=' + step; }
-            else { cbg.style.visibility = 'hidden'; }
-          };
-          if (cbg.dataset.base0 !== tbase) {
-            cbg.dataset.base0 = tbase; cbg.dataset.step = 1; cbg.style.visibility = '';
-            cbg.src = tbase + '?t=1';
-          }
-        }
-        try { vid.setAttribute('poster', tbase + '?t=1'); } catch (e) {}
+        /* 只用一张事件拼图做底, 不再每格请求 /thumb?t=1/2/3; 6 格 ×3 请求会塞满
+           HTTP/1.1 的 6 条连接, 把真正的视频流挤到后面, 页面看起来就是一直转圈。 */
+        if (cbg) { cbg.style.display = 'none'; cbg.removeAttribute('src'); }
+        try { vid.removeAttribute('poster'); } catch (e) {}
         /* 这一路自己的缩略图还没生成时, 先用列表里那张六格封面垫底: 冷启动也不会是一块纯黑 */
         try {
           const ps = v.url.split('?')[0].split('/');
@@ -5306,8 +5293,7 @@ function ovBuildGrid(ev, ix, keepHold) {
               "&name=" + encodeURIComponent(ps[3]) + "')";
           }
         } catch (e) {}
-        /* 顺手把 t=2/t=3 两张也预取进缓存: 首帧缩略图生成慢时能立刻接上 */
-        [2, 3].forEach(n => { try { const im = new Image(); im.src = tbase + '?t=' + n; } catch (e) {} });
+        /* 不再预取 t=2/t=3: 原片抽帧慢时只会把连接和 CPU 全占住 */
       }
       vid._base = v.url; vid._qswapped = false; vid._composite = isComp;
       vid._compAdvance = false;
@@ -5405,9 +5391,15 @@ function ovPlayAll() {
   };
   const onReady = () => { if (gen === ovGen && vs.every(ready)) startAll(); };
   if (vs.every(ready)) { startAll(); return; }
-  vs.forEach(v => { v.addEventListener('canplay', onReady); v.addEventListener('canplaythrough', onReady); });
+  /* 每路就绪就先播, 不再等六路全部 readyState>=3; 一路慢不再拖黑整个网格 */
+  vs.forEach(v => {
+    const one = () => { if (gen === ovGen && ovWantPlay && v.readyState >= 2 && v.paused) v.play().catch(() => {}); };
+    v.addEventListener('canplay', one, { once: true });
+    v.addEventListener('loadeddata', one, { once: true });
+    v.addEventListener('canplay', onReady); v.addEventListener('canplaythrough', onReady);
+  });
   ovPlayPending = cleanup;
-  timer = setTimeout(startAll, 8000);   /* 兜底: 某路久不就绪也开播, 不让一路卡死整组 */
+  timer = setTimeout(startAll, 3000);   /* 3 秒后先把已就绪的先播, 不等一路卡住整组 */
 }
 function ovSyncOn() {
   if (ovTimer) return;
@@ -15632,6 +15624,14 @@ def _thumb_placeholder():
         return None
 
 
+def _thumb_http_src(fp):
+    """镜像原片抽帧走本机 /media 的 Range 流, 不再把 40~80MB 整片物化到 stage。
+    仅本机回环 + internal=1, 用于 ffmpeg 直接读原片首帧。"""
+    rel = str(fp)[len(IMG_URL):]
+    path = "/media/" + urllib.parse.quote(rel, safe="/")
+    return "http://127.0.0.1:%d%s?q=orig&internal=1" % (PORT, path)
+
+
 def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
     """抽指定秒数那一帧并缓存在数据盘, 返回 jpg 路径; 抽不出来返回 None。
     列表缩略图 (/thumb) 和飞书推送封面共用; kind=list/trigger 用于统计和清理。
@@ -15665,9 +15665,13 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
                     continue
     if not src:
         # 只查缓存(gen=False)时绝不能去镜像搬原片: 一次 78MB 要 8 秒, 列表一屏几十张直接卡死
-        if str(fp).startswith(IMG_URL) and not gen:
-            return None
-        src = _materialize(fp) if str(fp).startswith(IMG_URL) else fp
+        if str(fp).startswith(IMG_URL):
+            if not gen:
+                return None
+            # 原片不再整片物化: ffmpeg 通过本机 /media 的 Range 只读所需字节
+            src = _thumb_http_src(fp)
+        else:
+            src = fp
     if not src:
         return None
     try:                               # 0 字节是上次 ffmpeg 失败留下的残骸, 视为无效缓存
@@ -15704,6 +15708,8 @@ def thumb_file(fp, ss_t=1.0, kind="list", force=False, gen=True):
         # 硬解约 0.35s。整体 90s 预算, 防止坏文件把 6 次 30s 超时全耗光。
         deadline = time.time() + 90
         for hw in (True, False):
+            if hw and str(src).startswith("http://127.0.0.1:"):
+                hw = False
             for ss in ("%.1f" % ss_t, "1", "0"):
                 if time.time() > deadline:
                     return None
@@ -20025,6 +20031,9 @@ def prewarm_loop():
             if not PREWARM["on"]:
                 time.sleep(600)
                 continue
+            if THUMB_PRIORITY.get("active"):
+                time.sleep(30)   # 缩略图优先: 未补齐前不跑视频预缓冲
+                continue
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
             with _VARIANT_JOBS_LOCK:
@@ -20138,6 +20147,9 @@ def hw_fill_loop():
         try:
             if not HW_FILL["on"] or not storage_ready():
                 time.sleep(300)
+                continue
+            if THUMB_PRIORITY.get("active"):
+                time.sleep(30)   # 缩略图优先
                 continue
             with PLAYBACK_LOCK:
                 playing = bool(PLAYBACK_SESSIONS)
@@ -20618,11 +20630,11 @@ def _archive_info_cached():
 
 _THUMB_PICK_CACHE = {"t": 0.0, "rows": []}
 _THUMB_FAIL = {}
+THUMB_PRIORITY = {"active": True}   # 缩略图优先: 未补齐前暂停视频预缓冲
 
 
 def _thumb_pick():
-    """挑一个还没有封面的片段; 新文件优先, 一次扫描覆盖全部索引。
-    旧版只看最新 240 条, 索引 1700+ 时老片段永远等不到补图, 用户一翻页就现抽帧。
+    """挑一个还没有封面的片段; 优先已经有 360p 派的(出图快), 再回退原片直抽。
     列表每行只用事件首图(front), 其它机位按需现抽, 少做 5/6 的抽帧。"""
     now = time.time()
     if now - _THUMB_PICK_CACHE["t"] > 300 or not _THUMB_PICK_CACHE["rows"]:
@@ -20632,36 +20644,41 @@ def _thumb_pick():
                 continue
             st = _img_stat_memo(IMG_URL + rel)
             if not st:
-                continue        # 镜像里已经滚掉的旧条目直接跳过
+                continue
             rows.append((st[1], rel))
         rows.sort(key=lambda r: -r[0])
         _THUMB_PICK_CACHE.update(t=now, rows=rows)
-    for _mt, rel in _THUMB_PICK_CACHE["rows"]:
-        if "-front.mp4" not in rel.lower():
-            continue
-        if _mt and now - _mt < 120:
-            continue        # 刚写入/还在写的片段取帧必失败, 等落完再补
-        fp = IMG_URL + rel
-        bad = _THUMB_FAIL.get(fp)
-        if bad and now - bad < 1800:
-            continue        # 抽不出来的坏片半小时内不再重试, 别把补图队列堵死
-        try:
-            fast_src = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
-        except Exception:
-            fast_src = False
-        if not fast_src:
-            continue        # 只补小派生能出的图; 读原片抽帧抢 U 盘带宽会拖卡播放, 一律不在后台做
-        p = thumb_cache_path(fp, 1.0)
-        if not p:
-            continue
-        try:
-            if os.path.getsize(p) > 0:
-                continue
-        except OSError:
-            pass
-        return fp
-    return None
 
+    def pick(require_fast):
+        for _mt, rel in _THUMB_PICK_CACHE["rows"]:
+            if "-front.mp4" not in rel.lower():
+                continue
+            if _mt and now - _mt < 120:
+                continue
+            fp = IMG_URL + rel
+            bad = _THUMB_FAIL.get(fp)
+            if bad and now - bad < 1800:
+                continue
+            try:
+                fast_src = any(_variant_ready(fp, qv) for qv in ("360p", "240p"))
+            except Exception:
+                fast_src = False
+            if require_fast != fast_src:
+                continue
+            p = thumb_cache_path(fp, 1.0)
+            if not p:
+                continue
+            try:
+                if os.path.getsize(p) > 0:
+                    continue
+            except OSError:
+                pass
+            return fp
+        return None
+
+    fp = pick(True) or pick(False)
+    THUMB_PRIORITY["active"] = bool(fp)
+    return fp
 
 _STAGE_PRUNE = {"t": 0.0}
 
@@ -23857,6 +23874,15 @@ class Handler(BaseHTTPRequestHandler):
         if not AUTH_ON:
             return True
         p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        # 本进程缩略图抽帧读取 /media 原片时走回环 + internal=1, 不再需要 Basic 凭据
+        if p.startswith(("/media/", "/thumb/")):
+            try:
+                _q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                if (_q.get("internal") == ["1"] and self.client_address
+                        and self.client_address[0] in ("127.0.0.1", "::1")):
+                    return True
+            except Exception:
+                pass
         if p in ("/login", "/logout", "/api/brand/logo", "/manifest.webmanifest",
                  "/icon-192.png", "/icon-512.png", "/favicon.ico", "/sw.js"):
             return True
