@@ -325,6 +325,47 @@ class DriveStateTests(unittest.TestCase):
             self.assertTrue(viewer.parked_recording())
 
 
+class UsbSilentGuardArmTests(unittest.TestCase):
+    """静默自愈只在车机真实断/重连或手动管理结束后布防，冷启动不误弹盘。"""
+
+    def setUp(self):
+        self._snapshot = dict(viewer.USB_GUARD)
+        viewer.USB_GUARD["otg_kind"] = ""
+        viewer.USB_GUARD["silent_armed"] = False
+        self.log = patch.object(viewer, "_usb_guard_log", lambda *_a, **_k: None)
+        self.silent = patch.object(viewer, "USB_SILENT_GUARD", True)
+        self.log.start()
+        self.silent.start()
+
+    def tearDown(self):
+        self.silent.stop()
+        self.log.stop()
+        viewer.USB_GUARD.clear()
+        viewer.USB_GUARD.update(self._snapshot)
+        viewer.usb_manual_hold = False
+
+    @staticmethod
+    def otg(kind="ready", connected=True):
+        return {"kind": kind, "connected": connected, "lun_backed": True,
+                "lun_file": viewer.IMG, "state": "configured", "speed": "high-speed"}
+
+    def test_boot_ready_does_not_arm(self):
+        viewer._usb_guard_observe(self.otg(), 100.0)
+        self.assertFalse(viewer.USB_GUARD["silent_armed"])
+
+    def test_off_to_ready_arms(self):
+        viewer.USB_GUARD["otg_kind"] = "off"
+        viewer._usb_guard_observe(self.otg(), 100.0)
+        self.assertTrue(viewer.USB_GUARD["silent_armed"])
+        self.assertEqual(viewer.USB_GUARD["connect_at"], 100.0)
+
+    def test_manual_end_arms(self):
+        with patch.object(viewer, "_usb_guard_kmsg_clear", lambda: None):
+            viewer.usb_manual_end()
+        self.assertTrue(viewer.USB_GUARD["silent_armed"])
+        self.assertGreater(viewer.USB_GUARD["connect_at"], 0)
+
+
 class NotifyVideoGateTests(unittest.TestCase):
     def test_saved_clips_video_falls_back_to_card_while_car_writes(self):
         conf = {"enabled": True, "mode": "dm", "app_id": "cli_test", "app_secret": "secret",

@@ -226,6 +226,9 @@ TSF_FFMPEG=$FFMPEG
 TSF_FFPROBE=$FFPROBE
 TSF_MDNS_NAME=$MDNS_NAME
 TSF_USB_LOCK=/tmp/tsf-usb.lock
+# USB 自愈狗: 1=启用; SILENT_GUARD 负责「UDC 已 connected 但车机没真正挂上盘」的静默恢复
+TSF_USB_GUARD=1
+TSF_USB_SILENT_GUARD=1
 
 # ---- 转码 / 作品库 ----
 # 单路硬转 / 多路合成导出都走 ffmpeg-rockchip; 性能模式全开 4 并发
