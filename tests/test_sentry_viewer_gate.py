@@ -325,8 +325,8 @@ class DriveStateTests(unittest.TestCase):
             self.assertTrue(viewer.parked_recording())
 
 
-class UsbSilentGuardArmTests(unittest.TestCase):
-    """静默自愈只在车机真实断/重连或手动管理结束后布防，冷启动不误弹盘。"""
+class UsbErrorDrivenGuardTests(unittest.TestCase):
+    """自愈狗只按真实 USB 错误动作，不再按「多久没读写」布防或拔插。"""
 
     def setUp(self):
         self._snapshot = dict(viewer.USB_GUARD)
@@ -353,17 +353,43 @@ class UsbSilentGuardArmTests(unittest.TestCase):
         viewer._usb_guard_observe(self.otg(), 100.0)
         self.assertFalse(viewer.USB_GUARD["silent_armed"])
 
-    def test_off_to_ready_arms(self):
+    def test_off_to_ready_does_not_arm(self):
         viewer.USB_GUARD["otg_kind"] = "off"
         viewer._usb_guard_observe(self.otg(), 100.0)
-        self.assertTrue(viewer.USB_GUARD["silent_armed"])
-        self.assertEqual(viewer.USB_GUARD["connect_at"], 100.0)
+        self.assertFalse(viewer.USB_GUARD["silent_armed"])
 
-    def test_manual_end_arms(self):
+    def test_manual_end_does_not_arm(self):
         with patch.object(viewer, "_usb_guard_kmsg_clear", lambda: None):
             viewer.usb_manual_end()
-        self.assertTrue(viewer.USB_GUARD["silent_armed"])
-        self.assertGreater(viewer.USB_GUARD["connect_at"], 0)
+        self.assertFalse(viewer.USB_GUARD["silent_armed"])
+
+    def test_idle_ready_never_triggers_recover(self):
+        """车机连着但不写盘是正常状态，不能弹 LUN 或重枚举 UDC。"""
+        with patch.object(viewer, "storage_ready", return_value=True), \
+             patch.object(viewer, "_otg_info", return_value=self.otg()), \
+             patch.object(viewer, "_usb_guard_kmsg_poll", return_value=(0, 0)), \
+             patch.object(viewer, "_usb_guard_recover") as recover:
+            viewer.USB_GUARD["connect_at"] = 1.0
+            viewer.USB_GUARD["silent_armed"] = True
+            viewer._usb_guard_tick()
+            self.assertFalse(recover.called)
+            self.assertFalse(viewer.USB_GUARD["silent_armed"])
+
+    def test_kmsg_disconnect_triggers_media_cycle(self):
+        """有 dwc3 disconnect 这条真实错误才允许介质重插。"""
+        viewer.USB_GUARD["connect_at"] = 1.0
+        viewer.USB_GUARD["otg_kind"] = "ready"
+        viewer.USB_GUARD["last_kind_at"] = 1.0
+        viewer.PLAY_HOLD["ts"] = 0.0
+        with patch.object(viewer, "storage_ready", return_value=True), \
+             patch.object(viewer, "_otg_info", return_value=self.otg()), \
+             patch.object(viewer, "_usb_guard_kmsg_poll", return_value=(0, 1)), \
+             patch.object(viewer, "_usb_guard_kmsg_clear"), \
+             patch.object(viewer, "car_active_for_background", return_value=False), \
+             patch.object(viewer, "_usb_guard_recover") as recover:
+            viewer._usb_guard_tick()
+            self.assertTrue(recover.called)
+            self.assertTrue(recover.call_args.kwargs.get("want_media"))
 
 
 class NotifyVideoGateTests(unittest.TestCase):

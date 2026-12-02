@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.211"
+APP_VERSION = "3.2.212"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -11407,20 +11407,21 @@ def usb_manual_begin():
 def usb_manual_end():
     """退出网页管理后解除手动让路，下一轮自愈狗再接管。
     手动连接/断开产生的 USB reset 事件还有补发，因此先进入 15 秒静默窗口；
-    窗口内只排空事件；窗口结束后如果车机仍没读盘，静默自愈狗补一次介质重插。"""
+    窗口内只排空事件。窗口结束后不再按「多少秒没读写」去拔插：
+    车机不录时本来就可以不写盘，只有内核报 dwc3 reset/disconnect、
+    LUN 丢失或 UDC 断开这类真实错误才动作。"""
     global usb_manual_hold
     now = time.time()
     with USB_GUARD_LOCK:
         USB_GUARD["manual_until"] = now + USB_GUARD_MANUAL_COOLDOWN
-        USB_GUARD["silent_armed"] = True
-        USB_GUARD["silent_arm_at"] = now
+        USB_GUARD["silent_armed"] = False
+        USB_GUARD["silent_arm_at"] = 0.0
         USB_GUARD["connect_at"] = now
         USB_GUARD["silent_n"] = 0
         USB_GUARD["silent_at"] = 0.0
         usb_manual_hold = False
     _usb_guard_kmsg_clear()
-    if USB_SILENT_GUARD:
-        _usb_guard_log("silent guard armed (manual management ended)")
+    _usb_guard_log("manual management ended; error-driven guard only")
 
 
 def usb_img_age():
@@ -13242,11 +13243,11 @@ USB_GUARD = {
     "kernel_events": 0,
     "last_kernel_event": 0.0,
     "kmsg_available": False,
-    "silent_n": 0,          # 本次连接内「车机连上却一直不写盘」的介质重插次数
-    "silent_at": 0.0,       # 上次静默自愈时间
-    "silent_armed": False,  # 只有车机真实断/重连或手动管理结束后才布防, 避免冷启动误弹盘
-    "silent_arm_at": 0.0,   # 本次静默自愈布防时间
-    "connect_at": 0.0,      # 本次 kind 变 ready 的时间
+    "silent_n": 0,          # 兼容旧状态字段；不再按无读写计时拔插
+    "silent_at": 0.0,       # 兼容旧状态字段；不再按无读写计时拔插
+    "silent_armed": False,  # 兼容旧状态字段；错误驱动后恒为 False
+    "silent_arm_at": 0.0,   # 兼容旧状态字段；错误驱动后恒为 0
+    "connect_at": 0.0,      # 本次 kind 变 ready 的时间（仅展示）
 }
 _UNSET = object()
 
@@ -13385,6 +13386,7 @@ def _usb_guard_status():
         out = dict(USB_GUARD)
     out["manual_hold"] = bool(usb_manual_hold)
     out["silent_guard"] = bool(USB_SILENT_GUARD)
+    out["mode"] = "error_only"
     out.update(_usb_guard_boot_snapshot())
     now = time.time()
     for k in ("last_ok", "last_event", "last_recovery", "last_attempt",
@@ -13520,20 +13522,14 @@ def _usb_guard_observe(otg, now):
         old_kind = USB_GUARD["otg_kind"]
         if old_kind != otg["kind"]:
             USB_GUARD["last_kind_at"] = now
+            # 不再按「连上后多久没读写」布防：车机停车不录时本来就可以不写盘。
+            # 只保留连接时间用于展示，真正的动作只看 kmsg/LUN/UDC 错误。
+            USB_GUARD["silent_armed"] = False
+            USB_GUARD["silent_arm_at"] = 0.0
             if otg["kind"] == "ready":
-                # 车机刚连上: 重置「连上却不写盘」的静默自愈计数
                 USB_GUARD["connect_at"] = now
                 USB_GUARD["silent_n"] = 0
                 USB_GUARD["silent_at"] = 0.0
-                # 只在车机真实断电/弹出/换线后重新连上时布防；
-                # 进程重启时 old_kind 为空, 不布防，避免把"停车连着呢"误判成掉盘。
-                if old_kind in ("off", "ejected", "none"):
-                    USB_GUARD["silent_armed"] = True
-                    USB_GUARD["silent_arm_at"] = now
-                    if USB_SILENT_GUARD:
-                        _usb_guard_log("silent guard armed (%s -> ready)" % old_kind)
-            else:
-                USB_GUARD["silent_armed"] = False
         USB_GUARD["otg_kind"] = otg["kind"]
         USB_GUARD["host_connected"] = bool(otg["connected"])
         USB_GUARD["lun_backed"] = bool(otg["lun_backed"])
@@ -13774,61 +13770,34 @@ def _usb_guard_tick():
         # 用 kind 变成 ready 的时间点才是真正的「已稳定连接」。
         stable = bool(_kind_at and (now - _kind_at) >= 3.0)
         if stable and (disconnects >= 1 or resets >= 2):
-            # 车机正在正常写盘时不动；本地正在播放读盘时也不动:
-            # 播放本身读镜像就可能让 dwc3 端点排队超时, 这时重插只会自己打自己。
+            err = "车机USB复位/断开 (disconnect=%d reset=%d)" % (disconnects, resets)
             if (not car_active_for_background()
                     and (now - float(PLAY_HOLD.get("ts") or 0.0)) > 15.0):
+                _usb_guard_set("fault", "检测到车机USB复位/断开，准备介质重插", error=err)
+                _usb_guard_log("error detected: %s; media cycle" % err)
                 _usb_guard_kmsg_clear()
                 _usb_guard_recover("检测到车机USB复位/断开，介质重插",
                                    otg, want_media=True, allow_full=False)
                 return
-        # 「UDC 还是 configured，车机侧却没真正挂上盘」的表现就是一直不写:
-        # 车机真实断/重连或网页管理结束后布防；布防后 20 秒（碰过盘则 5 分钟）
-        # 仍无读/写，就把 LUN 介质弹出再插回，让车机重新识别 U 盘。
-        # 每次连接最多 3 次、间隔 60 秒; 车机正在写时绝不动作。
-        with USB_GUARD_LOCK:
-            cn = int(USB_GUARD["silent_n"] or 0)
-            sa = float(USB_GUARD["silent_at"] or 0.0)
-            ca = float(USB_GUARD["connect_at"] or 0.0)
-            armed = bool(USB_GUARD.get("silent_armed"))
-        cw = float(_CAR_WRITE.get("changed") or 0.0)
-        if cw < now - 600:
-            cw = 0.0                 # 十分钟以上没写过, 不算「近期写入」, 不能拿旧 mtime 当起点
-        try:
-            at = os.stat(IMG).st_atime
-        except OSError:
-            at = 0.0
-        # 车机真挂上盘一定会先「读」: 挂载时读 FAT / 目录, atime 会动。
-        # 本次连上后既没读也没写 -> 盘根本没挂上, 20 秒就动手; 碰过盘只是停车不录 -> 放宽到 5 分钟。
-        touched = (ca > 0) and (max(at, cw) >= ca - 1.0)
-        need_gap = 300.0 if touched else 20.0
-        start = max(ca, cw)          # 起点取「本次连上」与「最近一次真实写入」中较晚的
-        if (USB_SILENT_GUARD and armed and ca > 0 and (not car_writing())
-                and (now - start) >= need_gap and (now - sa) >= 60 and cn < 3):
-            with USB_GUARD_LOCK:
-                USB_GUARD["silent_n"] = cn + 1
-                USB_GUARD["silent_at"] = now
-            if cn == 0:
-                # 第一轮先做轻动作: 只弹/插 LUN 介质, 不动 UDC
-                _usb_guard_log("silent %ds after connect -> media cycle #1" % int(now - start))
-                _usb_guard_recover("车机连上后长期无写入，介质重插", otg, want_media=True, allow_full=False)
-            else:
-                # 实测: 车机「半挂」(USB 仍 configured, 文件系统层掉了) 时弹介质无效,
-                # 必须让车机看到 U 盘真正拔出再插入 -> 解绑/重绑 UDC 完整重枚举。
-                _usb_guard_log("silent %ds after connect -> UDC replug #%d" % (int(now - start), cn + 1))
-                _usb_guard_recover("车机连上后长期无写入，UDC 重枚举", otg,
-                                   want_replug=True, want_media=True, allow_full=False)
+            # 已经有明确 USB 错误，但车机正在写盘或本地正在播放读盘：
+            # 只把错误显示出来并记录，绝不拔插，等占用结束后的下一轮再处理。
+            _usb_guard_set("fault", "检测到车机USB异常，但车机/播放占用中，暂不重插",
+                           error=err)
+            _usb_guard_log("error detected: %s; defer (car_active/play)" % err)
             return
+        # 不再把「连上后多少秒没读/写」当故障：车机停车不录、只连不写都是正常状态。
+        # 没有 kmsg reset/disconnect、LUN 没有丢、UDC 仍是 configured，就不许动 UDC/LUN。
+        with USB_GUARD_LOCK:
+            USB_GUARD["silent_armed"] = False
+            USB_GUARD["silent_arm_at"] = 0.0
+            USB_GUARD["silent_n"] = 0
+            USB_GUARD["silent_at"] = 0.0
         with USB_GUARD_LOCK:
             state = "recovered" if (USB_GUARD["last_recovery"] and
                                    now - float(USB_GUARD["last_recovery"]) < 60.0) else "ok"
             USB_GUARD["last_ok"] = now
             USB_GUARD["attempts"] = 0
             old_state = USB_GUARD["state"]
-        if car_writing():
-            with USB_GUARD_LOCK:
-                USB_GUARD["silent_n"] = 0     # 车机确实在写 -> 不是「看不到盘」, 计数归零
-                USB_GUARD["silent_armed"] = False
         if old_state != state:
             _usb_guard_set(state, "自愈狗待命", error="")
         return
@@ -13853,8 +13822,7 @@ def _usb_guard_tick():
 def usb_guard_loop():
     """常驻自愈狗。异常断开时 1s 内进入恢复；正常连接时只读 sysfs，不做任何写操作。"""
     _usb_guard_boot_load()
-    _usb_guard_log("watchdog started (interval=%.1fs, silent_guard=%s)" % (
-        USB_GUARD_INTERVAL, "on" if USB_SILENT_GUARD else "off"))
+    _usb_guard_log("watchdog started (interval=%.1fs, mode=error_only)" % USB_GUARD_INTERVAL)
     while True:
         try:
             _usb_guard_tick()
