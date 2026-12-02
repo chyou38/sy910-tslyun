@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.209"
+APP_VERSION = "3.2.210"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -6365,7 +6365,7 @@ function render(cat) {
         (vids0.length ? (vids0.find(v => v.cam === 'front') || vids0[0]).url.replace('/media/', '/thumb/') : '');
       const ovSrc0 = '/api/ovthumb?cat=' + encodeURIComponent(ev._cat || 'SentryClips') +
         '&name=' + encodeURIComponent(ovTarget(ev).name) + '&v=' + Math.round(ev.size || 0);
-      const src0 = ovSrc0 || fb0;
+      const src0 = fb0 || ovSrc0;   /* 首图先直出: /api/ovthumb 拼图慢时不再让整张卡片空着 */
       const mm0 = ev.meta || {};
       const full0 = String(mm0.timestamp || '').replace('T', ' ').slice(0, 19) || fmtName(ev.name);
       card.className = 'card ovcard';
@@ -25550,7 +25550,7 @@ class Handler(BaseHTTPRequestHandler):
         # 只从派生档抽帧; 没有派生就给 404, 绝不在请求里读 78MB 原片
         # (原片抽一帧要 15 秒, 列表一屏几十张缩略图会把页面拖死, 也抢车机写盘带宽)
         # 用户要求: 没有 360p 派生也直接用原片抽一帧；单帧硬解 + THUMB_SEM 限流，不再给 404。
-        out = thumb_file(fp, ss_t, gen=True)
+        out = thumb_file(fp, ss_t, gen=True, force=True)
         if not out:
             self._send(404, b"no thumb")
             return

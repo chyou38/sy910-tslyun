@@ -1,12 +1,12 @@
 {
-  "version": "3.2.209",
+  "version": "3.2.210",
   "date": "2026-12-02",
   "notes": [
-    "缩略图后台补图不再因正在播放而停；占位图不缓存",
-    "缩略图后台补图不再因正在播放而停；占位图不缓存"
+    "列表首图改为 front /thumb 直出；播放中也强制生成真实缩略图，不再回灰色占位",
+    "列表首图改为 front /thumb 直出；播放中也强制生成真实缩略图，不再回灰色占位"
   ],
   "sha256": {
-    "sentry-viewer.py": "4923b1b56ade3784fab7e34d9be9771b23ec101605ef5269fe1357adaa2a05a3",
+    "sentry-viewer.py": "2c4e8e7f5daad07907b8a28fd38ac5e48e56974b9f27f8af77b396fe656d32b7",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -29,5 +29,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "2ZpA7uwyGn95KFgQ3GtYwW2x0JTkxx4W+/Z04n/9fteJJm0WMq/0bqk9WFcFcEV5BijZOgXC761R9lgZqaegAw=="
+  "sig": "SxKDKRXONfIXhCVo4RqopFlvaFaK4LNY3vkoXGI0sZta4OgD4eqzRHV2Hz3lBTGKhIKSAhJU4bWqJ2P3hBRmBg=="
 }
