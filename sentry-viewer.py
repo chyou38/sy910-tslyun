@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.208"
+APP_VERSION = "3.2.209"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -20744,16 +20744,12 @@ def thumb_prewarm_loop():
             if time.time() - _STAGE_PRUNE["t"] > 60:
                 stage_prune(900)
                 _STAGE_PRUNE["t"] = time.time()
-            with PLAYBACK_LOCK:
-                playing = bool(PLAYBACK_SESSIONS)
-            if playing or play_hold_active():
-                time.sleep(5)   # 真的有人在看才让位, 后台转码不算(旧版因此长期补不上图)
-                continue
             fp = _thumb_pick()
             if not fp:
                 time.sleep(300)
                 continue
-            out = thumb_file(fp, 1.0)
+            # 缩略图优先: 正在看视频也继续补图; force 绕过播放占位, 单帧只读 Range 少量字节
+            out = thumb_file(fp, 1.0, kind="list", force=True)
             if not out:
                 _THUMB_FAIL[fp] = time.time()
                 time.sleep(3)
@@ -25567,7 +25563,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "max-age=604800")
+        if os.path.basename(out) == "_placeholder.jpg":
+            self.send_header("Cache-Control", "no-store, max-age=0")
+        else:
+            self.send_header("Cache-Control", "max-age=604800")
         self.end_headers()
         try:
             self.wfile.write(data)
