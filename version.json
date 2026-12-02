@@ -1,14 +1,15 @@
 {
-  "version": "3.2.212",
+  "version": "3.2.213",
   "date": "2026-12-02",
   "notes": [
-    "USB 自愈狗改为纯错误驱动：只有 dwc3 device reset/disconnect、LUN 丢失、UDC 断开这类真实错误才动作",
+    "USB 自愈狗纯错误驱动：只有 dwc3 device reset/disconnect、LUN 丢失、UDC 断开这类真实错误才动作",
     "取消「连上后 20 秒无读写自动弹插 LUN、再 60 秒 UDC 重枚举」；车机停车不录、只连不写是正常状态，绝不因此拔插",
-    "检测到 USB 错误但车机正在写盘或本地正在播放读盘时，只在 guard.last_error 提示，不执行任何拔插",
+    "检测到 USB 错误但车机正在写盘或本地正在播放读盘时，先只写 guard.last_error 提示；车机停写后自动补执行，错误不会因 12 秒窗口过期而丢失",
+    "不再用 car_active_for_background 的 3 分钟窗口挡自愈；只以当前 car_writing（10 秒）作为写盘保护",
     "手动管理结束后只排空补发的 USB 事件，不再按无读写计时布防"
   ],
   "sha256": {
-    "sentry-viewer.py": "03266198e5f5d92f1ef07aa9cbc7457497cbb945189f94b24c0c17445bad8e1f",
+    "sentry-viewer.py": "4207aa8906e3522297cb50d3d4df24b8a33eca633d80959af15bb17821dfee59",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
     "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
@@ -31,5 +32,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "SwMcUV8/6XAVAJNtPefFF8toIFJk7H1u8/8jyRz/qUcYyd7zZ+mcJY6qlK+PbZVLQFzMRrQfygTIXCcZrzCLAA=="
+  "sig": "+CNZnw2t0UmLraPgvrA8OBKrG6hs/axQrOZNotr3gtpTPizvNYmfi1/KJyb+qFrA6VRzBXqGyWuow6oDAgEBCg=="
 }

@@ -332,6 +332,8 @@ class UsbErrorDrivenGuardTests(unittest.TestCase):
         self._snapshot = dict(viewer.USB_GUARD)
         viewer.USB_GUARD["otg_kind"] = ""
         viewer.USB_GUARD["silent_armed"] = False
+        viewer.USB_GUARD["pending_error"] = ""
+        viewer.USB_GUARD["pending_at"] = 0.0
         self.log = patch.object(viewer, "_usb_guard_log", lambda *_a, **_k: None)
         self.silent = patch.object(viewer, "USB_SILENT_GUARD", True)
         self.log.start()
@@ -376,7 +378,7 @@ class UsbErrorDrivenGuardTests(unittest.TestCase):
             self.assertFalse(viewer.USB_GUARD["silent_armed"])
 
     def test_kmsg_disconnect_triggers_media_cycle(self):
-        """有 dwc3 disconnect 这条真实错误才允许介质重插。"""
+        """有 dwc3 disconnect 这条真实错误才允许介质重插；后台3分钟窗口不能挡。"""
         viewer.USB_GUARD["connect_at"] = 1.0
         viewer.USB_GUARD["otg_kind"] = "ready"
         viewer.USB_GUARD["last_kind_at"] = 1.0
@@ -385,11 +387,30 @@ class UsbErrorDrivenGuardTests(unittest.TestCase):
              patch.object(viewer, "_otg_info", return_value=self.otg()), \
              patch.object(viewer, "_usb_guard_kmsg_poll", return_value=(0, 1)), \
              patch.object(viewer, "_usb_guard_kmsg_clear"), \
-             patch.object(viewer, "car_active_for_background", return_value=False), \
+             patch.object(viewer, "car_writing", return_value=False), \
+             patch.object(viewer, "car_active_for_background", return_value=True), \
              patch.object(viewer, "_usb_guard_recover") as recover:
             viewer._usb_guard_tick()
             self.assertTrue(recover.called)
             self.assertTrue(recover.call_args.kwargs.get("want_media"))
+
+    def test_error_deferred_while_writing_then_retries(self):
+        """检测到错误时车机在写盘就先只提示；停写后同一错误自动补执行。"""
+        viewer.USB_GUARD["connect_at"] = 1.0
+        viewer.USB_GUARD["otg_kind"] = "ready"
+        viewer.USB_GUARD["last_kind_at"] = 1.0
+        viewer.PLAY_HOLD["ts"] = 0.0
+        with patch.object(viewer, "storage_ready", return_value=True), \
+             patch.object(viewer, "_otg_info", return_value=self.otg()), \
+             patch.object(viewer, "_usb_guard_kmsg_poll", side_effect=[(0, 1), (0, 0)]), \
+             patch.object(viewer, "car_writing", side_effect=[True, False]), \
+             patch.object(viewer, "car_active_for_background", return_value=False), \
+             patch.object(viewer, "_usb_guard_recover") as recover:
+            viewer._usb_guard_tick()
+            self.assertFalse(recover.called)
+            self.assertTrue(viewer.USB_GUARD["pending_error"])
+            viewer._usb_guard_tick()
+            self.assertTrue(recover.called)
 
 
 class NotifyVideoGateTests(unittest.TestCase):

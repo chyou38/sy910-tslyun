@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.212"
+APP_VERSION = "3.2.213"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -13215,6 +13215,7 @@ USB_GUARD_ENABLED = os.environ.get("TSF_USB_GUARD", "1").strip().lower() not in 
 USB_GUARD_INTERVAL = 1.0
 USB_GUARD_REBIND_GAP = 25.0
 USB_GUARD_RESET_WINDOW = 12.0
+USB_GUARD_PENDING_TTL = 300.0
 # 手动「连接」退出后，UDC 重新枚举会补发 reset/disconnect；这段窗口内只排空
 # 内核事件，不让自愈狗把手动操作误判成车机异常。
 USB_GUARD_MANUAL_COOLDOWN = 15.0
@@ -13248,6 +13249,8 @@ USB_GUARD = {
     "silent_armed": False,  # 兼容旧状态字段；错误驱动后恒为 False
     "silent_arm_at": 0.0,   # 兼容旧状态字段；错误驱动后恒为 0
     "connect_at": 0.0,      # 本次 kind 变 ready 的时间（仅展示）
+    "pending_error": "",    # 已确认的 USB 错误；等车机停写/播放结束后执行
+    "pending_at": 0.0,      # 错误首次确认时间
 }
 _UNSET = object()
 
@@ -13393,6 +13396,8 @@ def _usb_guard_status():
               "last_replug", "last_kind_at", "check_at", "last_kernel_event"):
         v = float(out.get(k) or 0)
         out[k + "_age"] = int(max(0, now - v)) if v else -1
+    pa = float(out.get("pending_at") or 0)
+    out["pending_age"] = int(max(0, now - pa)) if pa else -1
     return out
 
 
@@ -13517,11 +13522,20 @@ def _usb_guard_kmsg_clear():
         _USB_KMSG["disconnect_times"][:] = []
 
 
+def _usb_guard_pending_clear():
+    with USB_GUARD_LOCK:
+        USB_GUARD["pending_error"] = ""
+        USB_GUARD["pending_at"] = 0.0
+
+
 def _usb_guard_observe(otg, now):
     with USB_GUARD_LOCK:
         old_kind = USB_GUARD["otg_kind"]
         if old_kind != otg["kind"]:
             USB_GUARD["last_kind_at"] = now
+            # 连接状态变了说明上一轮错误已经被新的连接/断开覆盖，不能拿旧错误延迟拔插。
+            USB_GUARD["pending_error"] = ""
+            USB_GUARD["pending_at"] = 0.0
             # 不再按「连上后多久没读写」布防：车机停车不录时本来就可以不写盘。
             # 只保留连接时间用于展示，真正的动作只看 kmsg/LUN/UDC 错误。
             USB_GUARD["silent_armed"] = False
@@ -13703,6 +13717,7 @@ def _usb_guard_recover(reason, otg, want_replug=False, want_media=False, allow_f
                 USB_GUARD["attempts"] = 0
             _usb_guard_boot_bump("recoveries")
             _usb_guard_set("recovered", "自愈狗已恢复车机U盘", error="", action=detail)
+            _usb_guard_pending_clear()
             _usb_guard_log("recovered: %s" % detail)
         elif after["connected"]:
             _usb_guard_set("fault", "恢复后车机仍异常", error=detail or "OTG 仍 connected",
@@ -13715,6 +13730,7 @@ def _usb_guard_recover(reason, otg, want_replug=False, want_media=False, allow_f
                 USB_GUARD["attempts"] = 0
             _usb_guard_boot_bump("recoveries")
             _usb_guard_set("waiting", "U盘已挂回，等待车机连接", error="", action=detail)
+            _usb_guard_pending_clear()
             _usb_guard_log("armed: %s (等待车机)" % detail)
         else:
             _usb_guard_set("fault", "LUN 仍为空", error=detail or "LUN empty", action=detail)
@@ -13771,7 +13787,10 @@ def _usb_guard_tick():
         stable = bool(_kind_at and (now - _kind_at) >= 3.0)
         if stable and (disconnects >= 1 or resets >= 2):
             err = "车机USB复位/断开 (disconnect=%d reset=%d)" % (disconnects, resets)
-            if (not car_active_for_background()
+            with USB_GUARD_LOCK:
+                USB_GUARD["pending_error"] = err
+                USB_GUARD["pending_at"] = now
+            if (not car_writing()
                     and (now - float(PLAY_HOLD.get("ts") or 0.0)) > 15.0):
                 _usb_guard_set("fault", "检测到车机USB复位/断开，准备介质重插", error=err)
                 _usb_guard_log("error detected: %s; media cycle" % err)
@@ -13780,11 +13799,28 @@ def _usb_guard_tick():
                                    otg, want_media=True, allow_full=False)
                 return
             # 已经有明确 USB 错误，但车机正在写盘或本地正在播放读盘：
-            # 只把错误显示出来并记录，绝不拔插，等占用结束后的下一轮再处理。
+            # 只把错误显示出来并记住，等占用结束后的下一轮自动执行，绝不抢写盘。
             _usb_guard_set("fault", "检测到车机USB异常，但车机/播放占用中，暂不重插",
                            error=err)
-            _usb_guard_log("error detected: %s; defer (car_active/play)" % err)
+            _usb_guard_log("error detected: %s; defer (car_writing/play)" % err)
             return
+        # 上一轮确认过错误、但因为车机写盘/播放被推迟：现在占用结束就补执行。
+        with USB_GUARD_LOCK:
+            pe = USB_GUARD.get("pending_error") or ""
+            pa = float(USB_GUARD.get("pending_at") or 0.0)
+        if pe and (now - pa) <= USB_GUARD_PENDING_TTL:
+            if (not car_writing()
+                    and (now - float(PLAY_HOLD.get("ts") or 0.0)) > 15.0):
+                _usb_guard_set("fault", "执行等待中的USB错误恢复", error=pe)
+                _usb_guard_log("pending error: %s; media cycle" % pe)
+                _usb_guard_kmsg_clear()
+                _usb_guard_recover("检测到车机USB复位/断开，介质重插",
+                                   otg, want_media=True, allow_full=False)
+                return
+            _usb_guard_set("fault", "USB错误待执行，车机正在写盘/播放中", error=pe)
+            return
+        if pe:
+            _usb_guard_pending_clear()
         # 不再把「连上后多少秒没读/写」当故障：车机停车不录、只连不写都是正常状态。
         # 没有 kmsg reset/disconnect、LUN 没有丢、UDC 仍是 configured，就不许动 UDC/LUN。
         with USB_GUARD_LOCK:
