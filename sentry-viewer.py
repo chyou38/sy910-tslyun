@@ -281,7 +281,7 @@ SOCK_TIMEOUT = 30               # 单连接读写超时秒数, 防慢连接长�
 # 升级方式: 从 GitHub 仓库拉 version.json (清单) 比对版本号, 再下 sentry-viewer.py 覆盖本机文件并重启。
 # 国内直连 raw.githubusercontent 常被 RST/TLS 干扰; 下面几个镜像逐个实测,
 # 全部并发竞速, 任一可用即可; fastly 在 gcore 缓存旧清单时仍能取到新版本。
-APP_VERSION = "3.2.213"
+APP_VERSION = "3.2.214"
 OTA_REPO = os.environ.get("TSF_OTA_REPO", "chyou38/sy910-tslyun")
 # 发布渠道: stable=main (稳定版), beta=beta 分支 (测试版)。网页可在「自动更新」下切换。
 OTA_CHANNELS = {"stable": "main", "beta": "beta"}
@@ -694,6 +694,7 @@ def _write_each(paths, data):
 # 本仓库只服务 SY910: 仓库里的 scripts/<name> 与设备上的 <name> 一一对应
 OTA_SIDECARS = (
     ("tesla-live-sync.py", "tesla-live-sync.py", b"def do_sync", 2000),
+    ("scripts/usbgadget.sh", "usbgadget.sh", b"#!/bin/bash", 1000),
     ("scripts/tesla-gadget.sh", "tesla-gadget.sh", b"#!/bin/sh", 200),
     ("scripts/tesla-img.sh", "tesla-img.sh", b"#!/bin/sh", 200),
     ("scripts/tsf-check.sh", "tsf-check.sh", b"#!/bin/sh", 200),
@@ -2925,14 +2926,16 @@ html[data-style="pixel"] .stylepick .sw i { border:1px solid var(--line); }
     <div class="hint" id="net-boot-msg" style="display:none"></div>
     <b style="font-size:13px;margin-top:10px;display:block">USB 直连电脑</b>
     <div class="hint" id="net-usb-live">--</div>
+    <label class="nrow"><span>USB 网络开关</span><input type="checkbox" id="net-usb-enable"></label>
+    <div class="hint">关闭后只保留车机虚拟 U 盘，不再创建 usb0；开启后才建 USB 网卡。打开/关闭都要重启盒子生效。</div>
     <div class="brandrow">
       <select id="net-usb-mode" class="storage-select">
         <option value="rndis">Windows（RNDIS，免驱）</option>
         <option value="ecm">Linux / macOS（ECM，免驱）</option>
       </select>
     </div>
-    <div class="brandrow"><button class="primary" onclick="netSaveUsbMode()">保存 USB 网口模式</button></div>
-    <div class="hint">USB 网卡：盒子 10.10.10.2，电脑 DHCP 10.10.10.3；浏览器开 http://10.10.10.2。切换会重建 USB 复合设备，车机虚拟 U 盘会短暂断开，请在不写盘时操作；保存后重启生效。</div>
+    <div class="brandrow"><button class="primary" onclick="netSaveUsbMode()">保存 USB 网络设置</button></div>
+    <div class="hint">开启时：盒子 10.10.10.2，电脑 DHCP 10.10.10.3；浏览器开 http://10.10.10.2。切换会重建 USB 复合设备，车机虚拟 U 盘会短暂断开，请在不写盘时操作；保存后重启生效。</div>
     <div class="hint" id="net-usb-msg" style="display:none"></div>
     <b style="font-size:13px;margin-top:10px;display:block">个人热点</b>
     <div class="hint" id="net-ap-live">--</div>
@@ -9069,17 +9072,25 @@ function netLive(j) {
     roll.style.display = ''; row.style.display = '';
   } else { roll.style.display = 'none'; row.style.display = 'none'; }
   const usb = j.usb || {};
+  const usbOn = usb.enabled !== false;
   const usbMode = usb.mode === 'ecm' ? 'Linux/macOS (ECM)' : 'Windows (RNDIS)';
-  const usbCur = usb.current === 'ecm' ? 'ECM' : (usb.current === 'rndis' ? 'RNDIS' : '--');
-  let usbLine = t('下次开机: ') + usbMode + t(' · 当前: ') + usbCur;
-  usbLine += usb.present
-    ? (t(' · IP ') + ((usb.ipv4 || []).join(', ') || t('未获取')) + (usb.carrier ? t(' · 电脑已接入') : t(' · 电脑未接入')))
-    : t(' · 未检测到 usb0');
-  if (usb.mode !== usb.current) usbLine += t(' · 重启后切换生效');
+  const usbCur = usb.current === 'ecm' ? 'ECM' : (usb.current === 'rndis' ? 'RNDIS' : '');
+  let usbLine = t('下次开机: ') + (usbOn ? usbMode : t('关闭（仅车机U盘）'));
+  usbLine += t(' · 当前: ') + (usbCur || t('关闭'));
+  if (usbOn && usb.present) {
+    usbLine += t(' · IP ') + ((usb.ipv4 || []).join(', ') || t('未获取')) +
+      (usb.carrier ? t(' · 电脑已接入') : t(' · 电脑未接入'));
+  }
+  if (usb.pending) usbLine += t(' · 重启后生效');
   const usbLive = document.getElementById('net-usb-live');
   if (usbLive) usbLive.textContent = usbLine;
   const usbSel = document.getElementById('net-usb-mode');
-  if (usbSel && document.activeElement !== usbSel) usbSel.value = usb.mode || 'rndis';
+  if (usbSel && document.activeElement !== usbSel) {
+    usbSel.value = usb.mode || 'rndis';
+    usbSel.disabled = !usbOn;
+  }
+  const usbEn = document.getElementById('net-usb-enable');
+  if (usbEn && document.activeElement !== usbEn) usbEn.checked = usbOn;
 }
 async function netLoad() {
   try {
@@ -9154,10 +9165,11 @@ async function netSaveBootWifi() {
 }
 async function netSaveUsbMode() {
   const sel = document.getElementById('net-usb-mode');
+  const en = document.getElementById('net-usb-enable');
   const msg = document.getElementById('net-usb-msg');
   if (!sel) return;
   try {
-    const j = await netPost('/api/net/usb', { mode: sel.value });
+    const j = await netPost('/api/net/usb', { mode: sel.value, enabled: !!(en && en.checked) });
     if (j.ok) {
       netErr('');
       if (msg) { msg.textContent = t(j.msg || '已保存，重启盒子后生效'); msg.style.display = ''; }
@@ -12021,6 +12033,20 @@ def usb_gadget_mode():
     return "rndis"
 
 
+def usb_gadget_net_enabled():
+    """保存的 USB 网卡总开关: 缺省开启，0/off 表示只要车机U盘、不建 usb0。"""
+    try:
+        with open(USB_GADGET_MODE_FILE, encoding="utf-8") as f:
+            for ln in f:
+                s = ln.strip()
+                if s.startswith("USB_NET_ENABLE="):
+                    v = s.split("=", 1)[1].strip().lower()
+                    return v not in ("0", "off", "false", "no")
+    except OSError:
+        pass
+    return True
+
+
 def usb_gadget_current():
     """正在运行的网口功能, 用于区分“已保存”和“已生效”。"""
     for m in ("rndis", "ecm"):
@@ -12034,9 +12060,12 @@ def usb_gadget_current():
 
 def usb_gadget_state():
     mode = usb_gadget_mode()
+    enabled = usb_gadget_net_enabled()
     cur = usb_gadget_current()
     present = os.path.isdir("/sys/class/net/usb0")
     st = {"mode": mode, "current": cur, "present": present,
+          "enabled": enabled, "current_enabled": bool(cur),
+          "pending": (enabled != bool(cur)) or (enabled and mode != cur),
           "iface": "usb0", "server": "10.10.10.2", "lease": "10.10.10.3",
           "url": "http://10.10.10.2", "ipv4": [], "link": "absent", "carrier": 0}
     if present:
@@ -12054,18 +12083,21 @@ def usb_gadget_state():
     return st
 
 
-def net_usb_mode_set(mode):
+def net_usb_mode_set(mode, enabled=True):
     mode = (mode or "").strip().lower()
     if mode not in ("rndis", "ecm"):
         return False, "参数无效"
+    if isinstance(enabled, str):
+        enabled = enabled.strip().lower() not in ("0", "off", "false", "no", "")
+    enabled = bool(enabled)
     try:
         tmp = USB_GADGET_MODE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write("USB_NET_MODE=%s\n" % mode)
+            f.write("USB_NET_MODE=%s\nUSB_NET_ENABLE=%d\n" % (mode, 1 if enabled else 0))
         os.chmod(tmp, 0o644)
         os.replace(tmp, USB_GADGET_MODE_FILE)
     except OSError as ex:
-        return False, "保存 USB 网口模式失败: %s" % ex
+        return False, "保存 USB 网络设置失败: %s" % ex
     return True, "已保存，重启盒子后生效"
 
 
@@ -26445,7 +26477,7 @@ class Handler(BaseHTTPRequestHandler):
             if body == "TOOBIG" or not isinstance(body, dict):
                 self._json({"ok": False, "msg": "请求体过大"}, 413)
                 return
-            ok, msg = net_usb_mode_set(body.get("mode", ""))
+            ok, msg = net_usb_mode_set(body.get("mode", ""), body.get("enabled", True))
             self._json({"ok": ok, "msg": msg}, 200 if ok else 400)
         elif path == "/api/net/confirm":
             ok = net_confirm()

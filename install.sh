@@ -149,7 +149,7 @@ for f in storage-use.sh storage-init.sh prepare-teslacam.sh mkexfat.py \
          tsf-find-disk.sh tsf-hotplug.sh tsf-hotspot.sh tsf-mount.sh tsf-refresh.sh \
          tsf-aic-init.sh tsf-ts-watchdog.sh tesla-gadget-watch.sh tesla-live-launch.sh \
          tsf-irq-affinity.sh \
-         tesla-gadget.sh tesla-img.sh tsf-check.sh tsf-ap.sh; do
+         tesla-gadget.sh tesla-gadget-watch.sh usbgadget.sh tesla-img.sh tsf-check.sh tsf-ap.sh; do
     cp "$SRC_DIR/scripts/$f" "$TSF_DIR/$f"
 done
 mkdir -p "$TSF_DIR/bin"
@@ -326,12 +326,43 @@ fi
 # ---------------- 4. 服务 ----------------
 [ -d /etc/systemd/system ] || die "本脚本仅支持 systemd"
 say "安装 systemd 服务 ..."
-# USB 复合设备 (acm+usbnet) 由板级 usbgadget.service 建立, 虚拟盘必须排在它之后
+# USB 复合设备 (acm+usbnet) 由本仓库脚本建立；提前到 local-fs 之前，
+# 让 OTG/网卡先就绪，虚拟盘等数据盘挂载后再由 attach 服务追加。
+cat > /etc/systemd/system/usbgadget.service <<EOF
+[Unit]
+Description=SY910 USB gadget acm+usbnet
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=local-fs.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$TSF_DIR/usbgadget.sh
+TimeoutStartSec=30
+[Install]
+WantedBy=local-fs.target
+EOF
+cat > /etc/systemd/system/usb0-dhcpd.service <<EOF
+[Unit]
+Description=DHCP server for SY910 gadget NIC
+After=usbgadget.service
+ConditionPathExists=/sys/class/net/usb0
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/usb0-dhcpd.py
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+# 虚拟盘必须排在复合设备之后；数据盘未挂载时先退出，由 image.path 触发 attach。
 cat > /etc/systemd/system/tesla-gadget.service <<EOF
 [Unit]
 Description=TSL Sentry virtual USB drive
-After=local-fs.target usbgadget.service
+DefaultDependencies=no
+After=usbgadget.service
 Wants=usbgadget.service
+Before=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -339,12 +370,23 @@ EnvironmentFile=-$CONF
 ExecStart=/bin/sh $TSF_DIR/tesla-gadget.sh on
 ExecStop=/bin/sh $TSF_DIR/tesla-gadget.sh off
 [Install]
-WantedBy=multi-user.target
+WantedBy=local-fs.target
+EOF
+# 数据盘挂载后，再把镜像追加到已经就绪的 USB 复合设备。
+cat > /etc/systemd/system/tesla-gadget-attach.service <<EOF
+[Unit]
+Description=TSL Sentry attach virtual USB drive when image appears
+After=local-fs.target tesla-gadget.service
+Wants=tesla-gadget.service
+[Service]
+Type=oneshot
+EnvironmentFile=-$CONF
+ExecStart=/bin/sh $TSF_DIR/tesla-gadget.sh on
 EOF
 cat > /etc/systemd/system/sentry-viewer.service <<EOF
 [Unit]
 Description=TSL Sentry web viewer
-After=network.target tesla-gadget.service
+After=network.target tesla-gadget.service tesla-gadget-attach.service local-fs.target
 [Service]
 Type=simple
 EnvironmentFile=-$CONF
@@ -363,8 +405,8 @@ EOF
 cat > /etc/systemd/system/tesla-live.service <<EOF
 [Unit]
 Description=TSL Sentry live sync (waits for virtual disk)
-After=tesla-gadget.service
-Wants=tesla-gadget.service
+After=tesla-gadget-attach.service local-fs.target
+Wants=tesla-gadget-attach.service
 [Service]
 Type=simple
 ExecStart=/bin/sh $TSF_DIR/tesla-live-launch.sh
@@ -391,7 +433,7 @@ Description=Export virtual USB drive when the car image appears
 After=local-fs.target
 [Path]
 PathExists=$IMG
-Unit=tesla-gadget.service
+Unit=tesla-gadget-attach.service
 [Install]
 WantedBy=multi-user.target
 PATHEOF
@@ -401,7 +443,8 @@ systemctl disable --now hostapd.service >/dev/null 2>&1 || true
 command -v hostapd >/dev/null 2>&1 || echo "  [提示] 未安装 hostapd, 个人热点不可用 (apt install hostapd dnsmasq)"
 
 systemctl daemon-reload
-systemctl enable sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
+systemctl disable tesla-gadget.service usbgadget.service >/dev/null 2>&1 || true
+systemctl enable usbgadget.service usb0-dhcpd.service sentry-viewer.service tesla-gadget.service tesla-gadget-image.path \
     tesla-gadget-watch.service \
     tesla-live.service tsf-aic-init.service tsf-hotspot.service tsf-net-fallback.service \
     tsf-powerkey.service tsf-settings.service tsf-sysd.service tsf-irq-affinity.service >/dev/null 2>&1

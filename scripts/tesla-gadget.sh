@@ -65,11 +65,36 @@ state() { cat "/sys/class/udc/$UDC/state" 2>/dev/null; }
 bind()   { echo "$UDC" > "$GADGET/UDC"; }
 unbind() { echo "" > "$GADGET/UDC"; }
 
+# USB 网卡总开关: /etc/usb-gadget-mode.conf 的 USB_NET_ENABLE=0 时只保留 acm+车机U盘。
+usb_net_enabled() {
+    v=$(sed -n 's/^USB_NET_ENABLE=//p' /etc/usb-gadget-mode.conf 2>/dev/null | head -1)
+    case "$v" in
+        0|off|false|no) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+strip_usb_net() {
+    for link in rndis.usb0 ecm.usb0; do
+        rm -f "$GADGET/configs/$CONF_NAME/$link" 2>/dev/null || true
+    done
+    for fn in rndis.usb0 ecm.usb0; do
+        [ -d "$GADGET/functions/$fn" ] || continue
+        find "$GADGET/functions/$fn" -depth -type d -exec rmdir {} \; 2>/dev/null || true
+    done
+    rm -f "$GADGET/os_desc/c.1" 2>/dev/null || true
+    [ -e "$GADGET/os_desc/use" ] && echo 0 > "$GADGET/os_desc/use" 2>/dev/null || true
+    echo 0x0102 > "$GADGET/idProduct" 2>/dev/null || true
+    echo "SY910 ACM" > "$GADGET/strings/0x409/product" 2>/dev/null || true
+    echo "acm" > "$GADGET/configs/$CONF_NAME/strings/0x409/configuration" 2>/dev/null || true
+}
+
 # UDC unbind/rebind 会重建 usb0，静态 IP 会被清空；每次 bind 后必须补回，
 # 并让 DHCP 服务重新解析新的 ifindex。否则 Mac 会落到 169.254。
 usb0_up() {
+    usb_net_enabled || return 0
     i=0
-    while [ $i -lt 30 ]; do
+    while [ $i -lt 10 ]; do
         ip link show usb0 >/dev/null 2>&1 && break
         i=$((i + 1)); sleep 1
     done
@@ -84,6 +109,7 @@ status() {
     IMG=$(resolve_img 2>/dev/null) || IMG="$TSF_IMG"
     echo "gadget : $GADGET (config=$CONF_NAME)"
     echo "udc    : $UDC  state=$(state)"
+    if usb_net_enabled; then echo "net    : on"; else echo "net    : off (只保留车机U盘)"; fi
     echo "lun    : $(cat "$FUNC_DIR/lun.0/file" 2>/dev/null || echo '未挂载')"
     if [ -b "$IMG" ]; then
         sz=$(cat "/sys/class/block/$(basename "$(readlink -f "$IMG")")/size" 2>/dev/null)
@@ -105,6 +131,7 @@ do_on() {
     fi
     log "=== ON: exporting $IMG ==="
     unbind; sleep 1
+    usb_net_enabled || strip_usb_net
 
     mkdir -p "$FUNC_DIR"
     echo 1 > "$FUNC_DIR/lun.0/removable"

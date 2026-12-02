@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 与 sentry-viewer.py 的 OTA_SIDECARS 一一对应; 本仓库只服务 SY910
 SIDECARS = [
     "tesla-live-sync.py",
+    "scripts/usbgadget.sh",
     "scripts/tesla-gadget.sh",
     "scripts/tesla-img.sh",
     "scripts/tsf-check.sh",

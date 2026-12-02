@@ -1,17 +1,17 @@
 {
-  "version": "3.2.213",
+  "version": "3.2.214",
   "date": "2026-12-02",
   "notes": [
-    "USB 自愈狗纯错误驱动：只有 dwc3 device reset/disconnect、LUN 丢失、UDC 断开这类真实错误才动作",
-    "取消「连上后 20 秒无读写自动弹插 LUN、再 60 秒 UDC 重枚举」；车机停车不录、只连不写是正常状态，绝不因此拔插",
-    "检测到 USB 错误但车机正在写盘或本地正在播放读盘时，先只写 guard.last_error 提示；车机停写后自动补执行，错误不会因 12 秒窗口过期而丢失",
-    "不再用 car_active_for_background 的 3 分钟窗口挡自愈；只以当前 car_writing（10 秒）作为写盘保护",
-    "手动管理结束后只排空补发的 USB 事件，不再按无读写计时布防"
+    "网络设置→USB 直连电脑新增「USB 网络开关」：关闭后只保留车机虚拟U盘，不再创建 usb0；打开后才创建 USB 网卡，切换后重启盒子生效",
+    "USB 网卡关闭时跳过 usb0 等待，OTG/虚拟盘启动不再被网卡探测拖住；网卡开启时等待也从 60 秒缩到 10 秒",
+    "USB 复合设备与虚拟盘服务提前到 local-fs 之前启动；数据盘挂载后由 tesla-gadget-attach 自动追加虚拟盘",
+    "停用盒子本地 usbkeep.service 的 5 次/秒 ping 不可达 10.10.10.3 循环，避免 dwc3 ep3in 队列报错触发整条 USB reset"
   ],
   "sha256": {
-    "sentry-viewer.py": "4207aa8906e3522297cb50d3d4df24b8a33eca633d80959af15bb17821dfee59",
+    "sentry-viewer.py": "9ab9eb2fbd269e31193674fd34595efb9991a5f1a6ca9c07c079a0761a105978",
     "tesla-live-sync.py": "bf51d90fc89042d3c4eaf396e91d163a23dcbb954f9dfbbd866d5ee2f0029f05",
-    "scripts/tesla-gadget.sh": "e6fa27b3d1a3bcc0659313d17765c648554ec9938bd54e27e3de49f58204bd57",
+    "scripts/usbgadget.sh": "4f3b383fc3840ae4ef0ec179c819a2262ea2bddff1d6a5cd7a4e40c032919e0b",
+    "scripts/tesla-gadget.sh": "cd0614cef18f26894026b4c571e1b69365b58ac64e9fbe98364263742724da57",
     "scripts/tesla-img.sh": "c55874bfaa18b21d128af0b8f9beb894c310a51e5067ef57410e94f4a2522ca9",
     "scripts/tsf-check.sh": "cb3c3a8b2e8e846442136649a6dcce8e5af0375784f6935460c4cbb27b762856",
     "scripts/tsf-ap.sh": "fded23c20652dc270dc3cb8833c3e83be549ad62e2ad060ceca0cb64475b1619",
@@ -22,7 +22,7 @@
     "scripts/tsf-hotspot.sh": "0a74a6cd1ac1c9a2157dcdba240f14bfd1ca854c4bf4e30ce4d017bcf00c3087",
     "scripts/tsf-aic-init.sh": "30b5b80f492da7ddaeaaad053f7e1a1329e84de1a5c39d226911bfd8a45a064f",
     "scripts/tsf-ts-watchdog.sh": "e77f34cae2cec781cde4c30359548827721a55add08c5ae3aefb533e8e5d3f69",
-    "scripts/tesla-gadget-watch.sh": "537a403b3232acf59b2f83046db2accf15f29d63a62130f02d3d9d649603ac2a",
+    "scripts/tesla-gadget-watch.sh": "a59b13d33b11089d3ad10568116628d327e2258fa280b1211b6e4b1b6630845f",
     "scripts/tesla-live-launch.sh": "689b0e4456236856dfad8978f80441795e0522d0bc72b3c6b3132b5b15cb3e9b",
     "scripts/ap-portal.py": "183f5cc2c71947d47c5d2ce26b4d71602a1575fb6138b58c1a8416e546888f7b",
     "scripts/powerkey.py": "a1fe569eac01b792354974efee7e53ad9eeeb0700b29447a42aff7a4a976dfc6",
@@ -32,5 +32,5 @@
     "tsf-vpu-transcode.sh": "649f85575d63c4a25efdae3d57d0013d0af233e4ae1894e28006d60e3d48d707",
     "imgsrc.py": "12f99a4431b8f4cd06daea5b2399352cffdf03e84ba609817c95c8392009e437"
   },
-  "sig": "+CNZnw2t0UmLraPgvrA8OBKrG6hs/axQrOZNotr3gtpTPizvNYmfi1/KJyb+qFrA6VRzBXqGyWuow6oDAgEBCg=="
+  "sig": "iBqQQGtUO6xI/dqaMEnwQoNDFlwWsudAxTtS9JXUiLBuuYU5CrllUJTvUb1vOOPn1rqDTB2d6/zwQG63GSOPDQ=="
 }

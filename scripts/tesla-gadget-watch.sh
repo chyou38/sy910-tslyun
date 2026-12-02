@@ -41,9 +41,14 @@ rebind() {
     sleep 2
     # 重绑后 usb0 会重新枚举成一张空网卡: 必须补回地址并重启 DHCP,
     # 否则车机端看到 U 盘但网络共享/网页入口断掉。
-    ip link set usb0 up 2>/dev/null || true
-    ip addr replace "${TSF_USB0_IP:-10.10.10.2/24}" dev usb0 2>/dev/null || true
-    systemctl restart usb0-dhcpd.service 2>/dev/null || true
+    net_on=1
+    v=$(sed -n 's/^USB_NET_ENABLE=//p' /etc/usb-gadget-mode.conf 2>/dev/null | head -1)
+    case "$v" in 0|off|false|no) net_on=0 ;; esac
+    if [ "$net_on" = 1 ]; then
+        ip link set usb0 up 2>/dev/null || true
+        ip addr replace "${TSF_USB0_IP:-10.10.10.2/24}" dev usb0 2>/dev/null || true
+        systemctl restart usb0-dhcpd.service 2>/dev/null || true
+    fi
     exec 9>&-
     return 0
 }

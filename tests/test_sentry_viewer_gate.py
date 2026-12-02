@@ -445,3 +445,40 @@ class GetVariantGateTests(unittest.TestCase):
             with patch.object(viewer, "_variant_path", return_value=str(out)), \
                  patch.object(viewer, "car_active_for_background", return_value=True):
                 self.assertEqual(viewer.get_variant("/tmp/src.mp4", "360p"), str(out))
+
+
+class UsbNetSwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.conf = Path(self.tempdir.name) / "usb-gadget-mode.conf"
+        self.patch_conf = patch.object(viewer, "USB_GADGET_MODE_FILE", str(self.conf))
+        self.patch_conf.start()
+
+    def tearDown(self):
+        self.patch_conf.stop()
+        self.tempdir.cleanup()
+
+    def test_defaults_to_net_enabled_when_file_missing(self):
+        self.assertTrue(viewer.usb_gadget_net_enabled())
+        self.assertEqual(viewer.usb_gadget_mode(), "rndis")
+
+    def test_switch_off_and_mode_are_saved_together(self):
+        ok, msg = viewer.net_usb_mode_set("ecm", False)
+        self.assertTrue(ok)
+        self.assertIn("重启", msg)
+        self.assertFalse(viewer.usb_gadget_net_enabled())
+        self.assertEqual(viewer.usb_gadget_mode(), "ecm")
+        text = self.conf.read_text()
+        self.assertIn("USB_NET_MODE=ecm", text)
+        self.assertIn("USB_NET_ENABLE=0", text)
+
+    def test_switch_on_accepts_legacy_payload(self):
+        ok, _ = viewer.net_usb_mode_set("rndis")
+        self.assertTrue(ok)
+        self.assertTrue(viewer.usb_gadget_net_enabled())
+        self.assertEqual(viewer.usb_gadget_mode(), "rndis")
+
+    def test_string_false_is_treated_as_off(self):
+        ok, _ = viewer.net_usb_mode_set("rndis", "off")
+        self.assertTrue(ok)
+        self.assertFalse(viewer.usb_gadget_net_enabled())
